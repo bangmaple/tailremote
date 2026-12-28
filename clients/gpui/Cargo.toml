@@ -1,0 +1,31 @@
+[package]
+name = "tailremote-gpui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "font-kit"] }
+str0m = { version = "0.26", default-features = false, features = ["apple-crypto"] }
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+serde_json = "1"
+futures = "0.3"
+unsafe-libopus = "0.2"
+cpal = "0.18"
+clipboard-rs = "0.3"
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-core-video = "0.3.2"
+objc2-core-media = "0.3.2"
+objc2-av-foundation = "0.3.2"
+dispatch2 = "0.3"
+objc2-quartz-core = "0.3.2"
+objc2-core-graphics = "0.3.2"
+raw-window-handle = "0.6"
+
+[profile.release]
+strip = true
+lto = "thin"
