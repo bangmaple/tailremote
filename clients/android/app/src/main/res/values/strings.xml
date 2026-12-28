@@ -2,10 +2,21 @@
 <resources>
     <string name="app_name">TailRemote</string>
     <string name="address_label">Computer address</string>
-    <string name="address_hint">https://my-computer.example.ts.net</string>
     <string name="address_bad">Enter an http or https address.</string>
     <string name="connect">Connect</string>
     <string name="load_failed">Cannot reach the computer: %1$s</string>
     <string name="downloading">Downloading %1$s</string>
     <string name="leave">Disconnect from this computer?</string>
+    <string name="recent">Recent</string>
+    <string name="favorite">favorite</string>
+    <string name="favorites">Favorites</string>
+    <string name="no_favorites">No favorites yet</string>
+    <string name="no_computers">Computers you connect to appear here.</string>
+    <string name="more">More</string>
+    <string name="online">Online</string>
+    <string name="offline">Offline</string>
+    <string name="rename">Rename</string>
+    <string name="add_favorite">Add to favorites</string>
+    <string name="remove_favorite">Remove from favorites</string>
+    <string name="delete">Delete</string>
 </resources>

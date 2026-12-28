@@ -18,6 +18,8 @@ def run_ios_raw_key_check(cdp, base_url, status_state, wait_until):
         cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5}, session_id=sid)
         cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
           window.__keys = [];
+          // The fake host's answer is not usable, and the page would drop the session while the keys are sent.
+          RTCPeerConnection.prototype.setRemoteDescription = () => new Promise(() => {});
           const create = RTCPeerConnection.prototype.createDataChannel;
           RTCPeerConnection.prototype.createDataChannel = function(label, options) {
             if (label !== 'input') return create.call(this, label, options);

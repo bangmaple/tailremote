@@ -11,8 +11,12 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -23,6 +27,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -39,16 +44,30 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 public final class MainActivity extends Activity {
     private static final int PICK_FILES = 1;
     private static final int ASK_MEDIA = 2;
+    // The same neutrals as the page the viewer shows.
+    private static final int PAGE = 0xFF09090B;
+    private static final int CARD = 0xFF141417;
+    private static final int LINE = 0xFF27272A;
+    private static final int INK = 0xFFF4F4F5;
+    private static final int FAINT = 0xFFA1A1AA;
 
     // WebView refuses clipboard reads, and plain http pages have no navigator.clipboard at all.
     private static final String CLIPBOARD_SHIM =
@@ -63,12 +82,13 @@ public final class MainActivity extends Activity {
     private ValueCallback<Uri[]> filesDone;
     private PermissionRequest mediaRequest;
     private volatile String address;
+    private boolean favoritesOnly;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         root = new FrameLayout(this);
-        root.setBackgroundColor(Color.BLACK);
+        root.setBackgroundColor(PAGE);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
@@ -95,52 +115,263 @@ public final class MainActivity extends Activity {
     private void goBack() {
         if (fullscreen != null) leaveFullscreen();
         else if (web == null) finish();
-        else new AlertDialog.Builder(this)
-                    .setMessage(R.string.leave)
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(android.R.string.ok, (d, w) -> showAddress())
-                    .show();
+        else askToLeave();
+    }
+
+    private void askToLeave() {
+        new AlertDialog.Builder(this)
+                .setMessage(R.string.leave)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (d, w) -> showAddress())
+                .show();
     }
 
     private void showAddress() {
         closeWeb();
-        SharedPreferences saved = getPreferences(MODE_PRIVATE);
-        int gap = Math.round(24 * getResources().getDisplayMetrics().density);
+        favoritesOnly = false;
+        LinearLayout home = new LinearLayout(this);
+        home.setOrientation(LinearLayout.VERTICAL);
+        home.setBackgroundColor(PAGE);
+        home.setPadding(dp(16), dp(16), dp(16), dp(16));
 
-        TextView label = new TextView(this);
-        label.setText(R.string.address_label);
-        label.setTextColor(Color.WHITE);
+        TextView title = new TextView(this);
+        title.setText(R.string.app_name);
+        title.setTextColor(INK);
+        title.setTextSize(24);
+        title.setPadding(0, 0, 0, dp(16));
+        home.addView(title);
+
         EditText field = new EditText(this);
-        field.setId(View.generateViewId());
-        label.setLabelFor(field.getId());
-        field.setTextColor(Color.WHITE);
-        field.setHintTextColor(Color.GRAY);
-        field.setHint(R.string.address_hint);
+        field.setTextColor(INK);
+        field.setHintTextColor(FAINT);
+        field.setHint(R.string.address_label);
         field.setSingleLine();
+        field.setBackground(null);
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        field.setText(saved.getString("address", ""));
-        Button connect = new Button(this);
-        connect.setText(R.string.connect);
+        field.setImeOptions(EditorInfo.IME_ACTION_GO);
+        ImageButton connect = new ImageButton(this);
+        connect.setImageResource(R.drawable.ic_arrow_right);
+        connect.setColorFilter(PAGE);
+        connect.setBackground(pressable(rounded(INK)));
+        connect.setContentDescription(getString(R.string.connect));
         connect.setOnClickListener(v -> {
             String parsed = Address.parse(field.getText().toString());
-            if (parsed == null) {
-                field.setError(getString(R.string.address_bad));
-                return;
-            }
-            saved.edit().putString("address", parsed).apply();
-            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(field.getWindowToken(), 0);
-            openWeb(parsed);
+            if (parsed == null) field.setError(getString(R.string.address_bad));
+            else connect(parsed);
         });
         field.setOnEditorActionListener((v, action, event) -> connect.performClick());
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(4), dp(4), dp(4));
+        row.setBackground(outlined());
+        row.addView(field, new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(connect, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        home.addView(row, new LinearLayout.LayoutParams(-1, -2));
 
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        form.setGravity(Gravity.CENTER);
-        form.setPadding(gap, gap, gap, gap);
-        form.addView(label);
-        form.addView(field, new LinearLayout.LayoutParams(-1, -2));
-        form.addView(connect, new LinearLayout.LayoutParams(-1, -2));
-        root.addView(form);
+        LinearLayout tabs = new LinearLayout(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        for (boolean favorites : new boolean[] {false, true}) {
+            Button tab = new Button(this, null, android.R.attr.borderlessButtonStyle);
+            tab.setAllCaps(false);
+            tab.setText(favorites ? R.string.favorites : R.string.recent);
+            tab.setOnClickListener(v -> {
+                favoritesOnly = favorites;
+                fillList(tabs, list);
+            });
+            tabs.addView(tab);
+        }
+        tabs.setPadding(0, dp(12), 0, 0);
+        home.addView(tabs);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        home.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(home, new FrameLayout.LayoutParams(-1, -1));
+        fillList(tabs, list);
+    }
+
+    private void fillList(LinearLayout tabs, LinearLayout list) {
+        for (int i = 0; i < 2; i++) {
+            boolean chosen = favoritesOnly == (i == 1);
+            ((Button) tabs.getChildAt(i)).setTextColor(chosen ? INK : FAINT);
+            tabs.getChildAt(i).setBackground(pressable(rounded(chosen ? LINE : Color.TRANSPARENT)));
+            tabs.getChildAt(i).setSelected(chosen);
+        }
+        list.removeAllViews();
+        for (Computers.Computer computer : loadComputers()) {
+            if (!favoritesOnly || computer.favorite) list.addView(card(computer, () -> fillList(tabs, list)));
+        }
+        if (list.getChildCount() > 0) return;
+        TextView empty = new TextView(this);
+        empty.setText(favoritesOnly ? R.string.no_favorites : R.string.no_computers);
+        empty.setTextColor(FAINT);
+        empty.setPadding(dp(12), dp(12), dp(12), dp(12));
+        list.addView(empty);
+    }
+
+    private View card(Computers.Computer computer, Runnable changed) {
+        TextView name = new TextView(this);
+        name.setTextColor(INK);
+        name.setTextSize(16);
+        name.setSingleLine();
+        name.setText(computer.name);
+        if (computer.favorite) {
+            Drawable star = getDrawable(R.drawable.ic_star);
+            star.setBounds(0, 0, dp(14), dp(14));
+            star.setTint(FAINT);
+            name.setCompoundDrawablesRelative(null, null, star, null);
+            name.setCompoundDrawablePadding(dp(8));
+            name.setContentDescription(computer.name + ", " + getString(R.string.favorite));
+        }
+        TextView state = new TextView(this);
+        showState(state, false);
+        TextView place = new TextView(this);
+        place.setText(computer.place());
+        place.setTextColor(FAINT);
+        place.setSingleLine();
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(name, new LinearLayout.LayoutParams(-2, -2));
+        texts.addView(place);
+        ImageView screen = new ImageView(this);
+        screen.setImageResource(R.drawable.ic_monitor);
+        screen.setColorFilter(FAINT);
+        ImageButton more = new ImageButton(this);
+        more.setImageResource(R.drawable.ic_ellipsis_vertical);
+        more.setBackground(pressable(rounded(Color.TRANSPARENT)));
+        more.setContentDescription(getString(R.string.more));
+
+        LinearLayout card = new LinearLayout(this);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(16), dp(12), dp(4), dp(12));
+        card.setBackground(pressable(outlined()));
+        card.addView(screen, new LinearLayout.LayoutParams(dp(20), dp(20)));
+        LinearLayout.LayoutParams middle = new LinearLayout.LayoutParams(0, -2, 1);
+        middle.setMargins(dp(12), 0, dp(12), 0);
+        card.addView(texts, middle);
+        card.addView(state);
+        card.addView(more, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
+        layout.topMargin = dp(8);
+        card.setLayoutParams(layout);
+        card.setOnClickListener(v -> connect(computer.address));
+        View.OnClickListener menu = v -> showMenu(more, computer, changed);
+        more.setOnClickListener(menu);
+        card.setOnLongClickListener(v -> {
+            menu.onClick(v);
+            return true;
+        });
+        String origin = Address.origin(computer.address);
+        new Thread(() -> {
+            boolean online = answers(origin);
+            runOnUiThread(() -> showState(state, online));
+        }).start();
+        return card;
+    }
+
+    private void showState(TextView view, boolean online) {
+        view.setText(online ? R.string.online : R.string.offline);
+        view.setTextColor(online ? INK : FAINT);
+    }
+
+    /** Any answer counts as online, also "login needed". The token stays out of the request. */
+    private static boolean answers(String origin) {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL(origin + "/").openConnection();
+            connection.setConnectTimeout(5000);
+            connection.setReadTimeout(5000);
+            connection.setInstanceFollowRedirects(false);
+            return connection.getResponseCode() > 0;
+        } catch (IOException e) {
+            return false;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private void showMenu(View anchor, Computers.Computer computer, Runnable changed) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(R.string.connect).setOnMenuItemClickListener(item -> {
+            connect(computer.address);
+            return true;
+        });
+        menu.getMenu().add(R.string.rename).setOnMenuItemClickListener(item -> {
+            EditText name = new EditText(this);
+            name.setText(computer.name);
+            name.setSingleLine();
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.rename)
+                    .setView(name)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok, (d, w) -> {
+                        String text = name.getText().toString().trim();
+                        if (text.isEmpty()) return;
+                        change(computer, found -> found.name = text);
+                        changed.run();
+                    })
+                    .show();
+            return true;
+        });
+        int star = computer.favorite ? R.string.remove_favorite : R.string.add_favorite;
+        menu.getMenu().add(star).setOnMenuItemClickListener(item -> {
+            change(computer, found -> found.favorite = !computer.favorite);
+            changed.run();
+            return true;
+        });
+        menu.getMenu().add(R.string.delete).setOnMenuItemClickListener(item -> {
+            List<Computers.Computer> all = loadComputers();
+            all.removeIf(other -> other.address.equals(computer.address));
+            saveComputers(all);
+            changed.run();
+            return true;
+        });
+        menu.show();
+    }
+
+    private void change(Computers.Computer computer, Consumer<Computers.Computer> edit) {
+        List<Computers.Computer> all = loadComputers();
+        for (Computers.Computer other : all) if (other.address.equals(computer.address)) edit.accept(other);
+        saveComputers(all);
+    }
+
+    private List<Computers.Computer> loadComputers() {
+        SharedPreferences saved = getPreferences(MODE_PRIVATE);
+        // The first version saved a single address.
+        return Computers.parse(saved.getString("computers", saved.getString("address", "")));
+    }
+
+    private void saveComputers(List<Computers.Computer> all) {
+        getPreferences(MODE_PRIVATE).edit().putString("computers", Computers.format(all)).remove("address").apply();
+    }
+
+    private void connect(String target) {
+        List<Computers.Computer> all = loadComputers();
+        Computers.use(all, target);
+        saveComputers(all);
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
+        openWeb(target);
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private GradientDrawable rounded(int color) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(10));
+        return shape;
+    }
+
+    private GradientDrawable outlined() {
+        GradientDrawable shape = rounded(CARD);
+        shape.setStroke(dp(1), LINE);
+        return shape;
+    }
+
+    private Drawable pressable(GradientDrawable shape) {
+        return new RippleDrawable(ColorStateList.valueOf(0x33A1A1AA), shape, rounded(Color.WHITE));
     }
 
     private void openWeb(String target) {
@@ -153,7 +384,7 @@ public final class MainActivity extends Activity {
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
-        web.addJavascriptInterface(new Clipboard(), "TailRemoteApp");
+        web.addJavascriptInterface(new Bridge(), "TailRemoteApp");
         web.setWebViewClient(new Pages());
         web.setWebChromeClient(new Chrome());
         web.setDownloadListener((url, agent, disposition, type, size) -> download(url, disposition, type));
@@ -249,7 +480,15 @@ public final class MainActivity extends Activity {
         mediaRequest = null;
     }
 
-    private final class Clipboard {
+    private final class Bridge {
+        /** The close button of the page's bottom bar. */
+        @JavascriptInterface
+        public void disconnect() {
+            runOnUiThread(() -> {
+                if (web != null) askToLeave();
+            });
+        }
+
         @JavascriptInterface
         public String readText() {
             ClipData clip = getSystemService(ClipboardManager.class).getPrimaryClip();

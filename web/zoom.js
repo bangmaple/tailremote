@@ -522,6 +522,7 @@ export function createZoom(stage, video) {
   if (typeof MutationObserver === 'function') {
     const readSlackLayoutSig = () =>
       (isTouchMode() ? 1 : 0) |
+      (document.body?.classList?.contains('bar-open') ? 16 : 0) |
       (toolbarEl && !toolbarEl.hidden && !toolbarEl.classList.contains('collapsed') ? 2 : 0) |
       (mouseDockEl && !mouseDockEl.hidden && !mouseDockEl.classList.contains('dock-hidden') ? 4 : 0) |
       (dockKeyboardEl && !dockKeyboardEl.hidden && !dockKeyboardEl.classList.contains('dock-hidden') ? 8 : 0);

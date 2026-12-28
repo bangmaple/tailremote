@@ -60,7 +60,7 @@ export function installMobileUI({
       setClass(dockKeyboard, 'dock-solo', !mouseOn);
       setDockHidden(dockKeyboard, kbOpen);
       dockKeyboard.setAttribute('aria-pressed', String(kbOpen));
-      dockKeyboard.hidden = false;
+      dockKeyboard.hidden = true; // the bottom bar has the visible keyboard button
     }
     mouseButton.setAttribute('aria-pressed', String(mouseOn));
     if (mouseOn) input.showCursor();
@@ -351,7 +351,7 @@ export function installMobileUI({
       }
     }
     const barHeight = keyBar.offsetHeight || 82;
-    const rowHeight = keyBar.firstElementChild?.offsetHeight || 32;
+    const rowHeight = keyBar.lastElementChild?.offsetHeight || 32;
     const rowMargin = rowHeight + 4;
     const inset = keyBar.hidden ? 0 : kbOffset + barHeight;
     zoom?.setKeyboardInset?.(inset, input.getAnchorClientY?.(), rowMargin);
@@ -457,6 +457,32 @@ export function installMobileUI({
       botRow.append(b);
     }
 
+    const extraRow = el('div', null, 'keyBarRow keyBarExtra');
+    extraRow.hidden = true;
+    const fKeys = Array.from({ length: 12 }, (_, i) => ['F' + (i + 1), 'F' + (i + 1)]);
+    const otherKeys = [
+      ['Home', 'Home'], ['End', 'End'], ['PageUp', 'PgUp'], ['PageDown', 'PgDn'],
+      ['Insert', 'Ins'], ['PrintScreen', 'PrtSc'], ['Pause', 'Pause'], ['ContextMenu', 'Menu'],
+    ];
+    const extraButtons = [];
+    for (const [label, name, keys] of [['Fn', t('keys.function'), fKeys], ['…', t('keys.more'), otherKeys]]) {
+      const b = el('button', label);
+      b.type = 'button';
+      b.setAttribute('aria-label', name);
+      b.setAttribute('aria-pressed', 'false');
+      preventBlur(b);
+      b.onclick = () => {
+        const open = b.getAttribute('aria-pressed') !== 'true';
+        for (const other of extraButtons) other.setAttribute('aria-pressed', String(open && other === b));
+        extraRow.replaceChildren();
+        extraRow.hidden = !open;
+        if (open) for (const [code, text] of keys) addTap(extraRow, code, text);
+        syncKeyBarPosition();
+      };
+      extraButtons.push(b);
+      botRow.append(b);
+    }
+
     const hideBtn = el('button', '⌄', 'keyBarHide');
     hideBtn.type = 'button';
     hideBtn.setAttribute('aria-label', t('keys.hide'));
@@ -467,7 +493,7 @@ export function installMobileUI({
       else restoreStageFocus?.(hideBtn);
     };
     botRow.append(hideBtn);
-    keyBar.append(topRow, botRow);
+    keyBar.append(extraRow, topRow, botRow);
   }
 
   function onSoftKeyboardOpened() {

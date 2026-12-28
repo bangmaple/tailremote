@@ -639,6 +639,10 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
   });
 
   return {
+    async sendFiles(files) {
+      const { items, topLevelNames } = await collectDroppedItems([], files);
+      if (items.length) enqueueDropJob(items, topLevelNames, 'downloads');
+    },
     showToast: (text, opts) =>
       showTransferToast(text, typeof opts === 'number' ? { autoHideMs: opts } : (opts || {})),
     hideToast: hideTransferToast,

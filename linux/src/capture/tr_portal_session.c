@@ -547,6 +547,10 @@ static tr_portal_session_t *portal_session_open_impl(bool show_cursor, bool virt
     ps->is_virtual = virtual_display;
     ps->uses_mutter = tr_portal_name_has_owner(bus, TR_MUTTER_REMOTE_DESKTOP, 0);
     ps->uses_kde = tr_portal_name_has_owner(bus, "org.freedesktop.impl.portal.desktop.kde", 0);
+    // GNOME sends no frames while the screen is off, and a remote unlock leaves it off.
+    if (ps->uses_mutter && !virtual_display)
+        (void)sd_bus_set_property(bus, "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
+                                  "org.gnome.Mutter.DisplayConfig", "PowerSaveMode", NULL, "i", 0);
     atomic_init(&ps->monitor_stop, false);
     ps->monitor_wake_fd = -1;
     snprintf(ps->session_handle, sizeof(ps->session_handle), "%s", session_handle);

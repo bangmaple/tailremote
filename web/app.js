@@ -1,11 +1,13 @@
 import { api, readStorage, writeStorage } from './api.js';
 import { isIOSWebKit, setAudioOffer } from './codec.js';
 import { resolveOfferMaxSize, sameOfferMaxSize, viewerMatchTarget } from './display-mode.js';
+import { installDevices } from './devices.js';
 import { installDisplaySwitcher } from './display-switcher.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
 import { createZoom, createDesktopView } from './zoom.js';
 import { installInput } from './input.js';
 import { installTransfer } from './transfer.js';
+import { installBottomBar } from './bottom-bar.js';
 import { installMobileUI } from './mobile-ui.js';
 import { installPanels } from './panels.js';
 import { $, initOverlay } from './overlay.js';
@@ -148,7 +150,18 @@ function startViewer() {
     else el.textContent = text;
   };
 
+  let bottomBar;
+  const devices = installDevices({
+    getHost,
+    getCurrent,
+    setLabel,
+    showToast: (text, ms) => transfer?.showToast(text, ms),
+    t,
+  });
+
   function refreshBadges() {
+    devices.refresh();
+    bottomBar?.refresh();
     if (!display || !prefs) return;
     const isWin = host?.platform === 'windows';
     const target = viewerMatchTarget(host?.platform, { virtual: isWin && Boolean(display.isVirtual) });
@@ -676,6 +689,26 @@ function startViewer() {
     closePanel: panels.closePanel,
     restoreStageFocus,
   });
+
+  if (touchViewer) {
+    bottomBar = installBottomBar({
+      input,
+      zoom,
+      getHost,
+      getPrefs,
+      getCurrent,
+      closePanel: panels.closePanel,
+      sendFiles: transfer.sendFiles,
+      showToast: (text, ms) => transfer.showToast(text, ms),
+      disconnect: () => {
+        beginSelection();
+        session.setSuppressAutoReconnect(true);
+        session.stopSession();
+        overlay.showConnection(t('bar.disconnected'), true);
+      },
+      restoreStageFocus,
+    });
+  }
 
   window.addEventListener('popstate', load);
   window.addEventListener('pagehide', () => {

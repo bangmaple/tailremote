@@ -20,7 +20,7 @@ final class Address {
         return origin != null && origin.equals(origin(b));
     }
 
-    private static String origin(String address) {
+    static String origin(String address) {
         if (address == null) return null;
         try {
             URI uri = new URI(address);

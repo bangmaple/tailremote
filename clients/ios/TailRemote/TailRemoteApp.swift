@@ -3,51 +3,182 @@ import SwiftUI
 @main
 struct TailRemoteApp: App {
     var body: some Scene {
-        WindowGroup { ContentView() }
+        WindowGroup { ContentView().preferredColorScheme(.dark).tint(.ink) }
     }
 }
 
+/// The same neutrals as the page the viewer shows.
+extension Color {
+    static let page = Color(red: 0.035, green: 0.035, blue: 0.043)
+    static let card = Color(red: 0.078, green: 0.078, blue: 0.09)
+    static let line = Color(red: 0.153, green: 0.153, blue: 0.165)
+    static let ink = Color(red: 0.957, green: 0.957, blue: 0.961)
+}
+
 struct ContentView: View {
-    @State private var text = ""
     @State private var target: URL?
     @State private var problem: String?
     @State private var leaving = false
+    @State private var pageHasBar = false
 
     var body: some View {
         if let target {
             Viewer(address: target) { message in
                 problem = message
                 self.target = nil
+            } said: { message in
+                if message == "bar" { pageHasBar = true }
+                if message == "disconnect" { leaving = true }
             }
             .ignoresSafeArea(.container)
             .overlay(alignment: .topLeading) {
-                Button { leaving = true } label: {
-                    Image(systemName: "xmark").padding(10).background(.thinMaterial, in: Circle())
+                // For pages without a bottom bar: older hosts, or a page that did not load.
+                if !pageHasBar {
+                    Button { leaving = true } label: {
+                        Image("x").padding(10).background(.thinMaterial, in: Circle())
+                    }
+                    .accessibilityLabel("Disconnect")
+                    .opacity(0.5)
+                    .padding(8)
                 }
-                .accessibilityLabel("Disconnect")
-                .opacity(0.5)
-                .padding(8)
             }
             .confirmationDialog("Disconnect from this computer?", isPresented: $leaving, titleVisibility: .visible) {
                 Button("Disconnect", role: .destructive) { self.target = nil }
             }
             .persistentSystemOverlays(.hidden)
-            .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+            .onAppear {
+                pageHasBar = false
+                UIApplication.shared.isIdleTimerDisabled = true
+            }
             .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         } else {
-            Form {
-                Section("Computer address") {
-                    TextField("https://my-computer.example.ts.net", text: $text)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .onSubmit(connect)
-                    Button("Connect", action: connect)
-                }
-                if let problem { Text(problem).foregroundStyle(.red) }
-            }
-            .onAppear { text = SavedAddress.load() }
+            Home(problem: $problem) { target = $0 }
         }
+    }
+}
+
+struct Home: View {
+    @Binding var problem: String?
+    let open: (URL) -> Void
+
+    @State private var text = ""
+    @State private var computers = SavedComputers.load()
+    @State private var favoritesOnly = false
+    @State private var online: Set<String> = []
+    @State private var renaming: Computer?
+    @State private var newName = ""
+
+    private var shown: [Computer] { favoritesOnly ? computers.filter(\.favorite) : computers }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack {
+                        TextField("Computer address", text: $text)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.go)
+                            .onSubmit(connect)
+                        if !text.isEmpty {
+                            Button { text = "" } label: { Image("x").foregroundStyle(.secondary).frame(width: 40, height: 44) }
+                                .accessibilityLabel("Clear")
+                        }
+                        Button(action: connect) {
+                            Image("arrow-right").foregroundStyle(Color.page).frame(width: 44, height: 44)
+                                .background(Color.ink, in: RoundedRectangle(cornerRadius: 10))
+                        }
+                            .accessibilityLabel("Connect")
+                    }
+                    .buttonStyle(.borderless)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 6))
+                    .listRowBackground(Color.card)
+                } footer: {
+                    if let problem { Text(problem).foregroundStyle(.red) }
+                }
+                Section {
+                    ForEach(shown) { computer in card(computer) }
+                        .listRowBackground(Color.card)
+                        .listRowSeparatorTint(Color.line)
+                    if shown.isEmpty {
+                        Text(favoritesOnly ? "No favorites yet" : "Computers you connect to appear here.")
+                            .foregroundStyle(.secondary)
+                            .listRowBackground(Color.card)
+                    }
+                } header: {
+                    Picker("Show", selection: $favoritesOnly) {
+                        Text("Recent").tag(false)
+                        Text("Favorites").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .textCase(nil)
+                    .padding(.bottom, 8)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color.page)
+            .navigationTitle("TailRemote")
+            .refreshable { await check() }
+            .task { await check() }
+            .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("Name", text: $newName)
+                Button("Cancel", role: .cancel) {}
+                Button("Save") {
+                    let name = newName.trimmingCharacters(in: .whitespaces)
+                    if let renaming, !name.isEmpty { change(renaming) { $0.name = name } }
+                }
+            }
+        }
+    }
+
+    private func card(_ computer: Computer) -> some View {
+        HStack(spacing: 12) {
+            Button { connect(to: computer.address) } label: {
+                HStack(spacing: 12) {
+                    Image("monitor").foregroundStyle(.secondary)
+                    VStack(alignment: .leading) {
+                        HStack(spacing: 6) {
+                            Text(computer.name).fontWeight(.medium).lineLimit(1)
+                            if computer.favorite {
+                                Image("star").resizable().frame(width: 14, height: 14).foregroundStyle(.secondary).accessibilityLabel("Favorite")
+                            }
+                        }
+                        Text(computer.place).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Text(online.contains(computer.id) ? "Online" : "Offline")
+                        .font(.subheadline)
+                        .foregroundStyle(online.contains(computer.id) ? .primary : .secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Menu { actions(computer) } label: { Image("ellipsis-vertical").frame(width: 40, height: 44) }
+                .accessibilityLabel("More")
+        }
+        .contextMenu { actions(computer) }
+    }
+
+    @ViewBuilder private func actions(_ computer: Computer) -> some View {
+        Button { connect(to: computer.address) } label: { Label("Connect", image: "play") }
+        Button {
+            newName = computer.name
+            renaming = computer
+        } label: { Label("Rename", image: "pencil") }
+        Button { change(computer) { $0.favorite.toggle() } } label: {
+            Label(computer.favorite ? "Remove from favorites" : "Add to favorites", image: computer.favorite ? "star-off" : "star")
+        }
+        Button(role: .destructive) {
+            computers.removeAll { $0.id == computer.id }
+            SavedComputers.save(computers)
+        } label: { Label("Delete", image: "trash") }
+    }
+
+    private func change(_ computer: Computer, _ edit: (inout Computer) -> Void) {
+        guard let index = computers.firstIndex(of: computer) else { return }
+        edit(&computers[index])
+        SavedComputers.save(computers)
     }
 
     private func connect() {
@@ -55,8 +186,31 @@ struct ContentView: View {
             problem = "Enter an http or https address."
             return
         }
+        connect(to: url)
+    }
+
+    private func connect(to address: URL) {
         problem = nil
-        SavedAddress.save(url.absoluteString)
-        target = url
+        computers.use(address)
+        SavedComputers.save(computers)
+        open(address)
+    }
+
+    /// Any answer counts as online, also "login needed". The token stays out of the request.
+    private func check() async {
+        await withTaskGroup(of: (String, Bool).self) { group in
+            for computer in computers {
+                var parts = URLComponents(url: computer.address, resolvingAgainstBaseURL: false)
+                parts?.path = "/"
+                parts?.query = nil
+                parts?.fragment = nil
+                guard let url = parts?.url else { continue }
+                let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+                group.addTask { (computer.id, (try? await URLSession.shared.data(for: request)) != nil) }
+            }
+            for await (id, up) in group {
+                if up { online.insert(id) } else { online.remove(id) }
+            }
+        }
     }
 }

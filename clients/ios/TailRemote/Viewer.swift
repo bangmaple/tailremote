@@ -4,6 +4,8 @@ import WebKit
 struct Viewer: UIViewRepresentable {
     let address: URL
     let failed: (String) -> Void
+    /// Messages from the page's bottom bar: "bar" when it appears, "disconnect" when tapped.
+    let said: (String) -> Void
 
     // Plain http pages have no navigator.clipboard. https pages keep the system one.
     private static let clipboardShim = """
@@ -13,7 +15,7 @@ struct Viewer: UIViewRepresentable {
     }});
     """
 
-    func makeCoordinator() -> Coordinator { Coordinator(address: address, failed: failed) }
+    func makeCoordinator() -> Coordinator { Coordinator(address: address, failed: failed, said: said) }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -23,6 +25,7 @@ struct Viewer: UIViewRepresentable {
         config.userContentController.addUserScript(WKUserScript(
             source: Self.clipboardShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "clipboard")
+        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "app")
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
@@ -45,11 +48,13 @@ struct Viewer: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandlerWithReply {
         private let address: URL
         private let failed: (String) -> Void
+        private let said: (String) -> Void
         private var saved: [ObjectIdentifier: URL] = [:]
 
-        init(address: URL, failed: @escaping (String) -> Void) {
+        init(address: URL, failed: @escaping (String) -> Void, said: @escaping (String) -> Void) {
             self.address = address
             self.failed = failed
+            self.said = said
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
@@ -57,7 +62,10 @@ struct Viewer: UIViewRepresentable {
             guard message.frameInfo.isMainFrame, Address.sameOrigin(address, message.webView?.url) else {
                 return replyHandler(nil, "Not allowed.")
             }
-            if let text = message.body as? String {
+            if message.name == "app" {
+                said(message.body as? String ?? "")
+                replyHandler(nil, nil)
+            } else if let text = message.body as? String {
                 UIPasteboard.general.string = text
                 replyHandler(nil, nil)
             } else {
