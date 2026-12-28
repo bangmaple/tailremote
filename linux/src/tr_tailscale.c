@@ -378,7 +378,10 @@ size_t tr_tailscale_local_ipv4s(char out[][64], size_t max_out) {
     if (getifaddrs(&ifaddr) != 0 || !ifaddr) return 0;
 
     size_t count = 0;
+    /* Tailscale first: callers cap the list, and bridge-heavy hosts would otherwise drop it. */
+    for (int pass = 0; pass < 2; ++pass)
     for (struct ifaddrs *ifa = ifaddr; ifa && count < max_out; ifa = ifa->ifa_next) {
+        if ((strncmp(ifa->ifa_name, "tailscale", 9) == 0) != (pass == 0)) continue;
         if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
         if ((ifa->ifa_flags & IFF_UP) == 0 || (ifa->ifa_flags & IFF_LOOPBACK) != 0) continue;
         struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;

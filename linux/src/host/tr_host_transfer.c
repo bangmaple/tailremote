@@ -94,6 +94,7 @@ void tr_host_handle_clipboard(tr_host_t *host, tailhttp_conn_t *conn, const tail
         tr_jb_init(&jb, (text ? strlen(text) : 0) + 64);
         tr_jb_obj_begin(&jb);
         tr_jb_kv_str(&jb, "text", text ? text : "");
+        tr_host_clipboard_files(&jb);
         tr_jb_obj_end(&jb);
         free(text);
         size_t jlen = 0;

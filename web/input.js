@@ -1,5 +1,5 @@
 import { setReliableChannelCloseHandler } from './input-sender.js';
-import { canSwapCtrlCmd, isClipboardShortcut, isMetaCode, modifierBits, swapCodes, swapModBits } from './input-soft-keyboard.js';
+import { canSwapCtrlCmd, isClipboardShortcut, isImeText, isMetaCode, modifierBits, swapCodes, swapModBits } from './input-soft-keyboard.js';
 import { installTouchInput } from './input-touch.js';
 import { extractClipboardData } from './transfer-clipboard.js';
 
@@ -394,6 +394,10 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     if (event.button === 3 || event.button === 4) event.preventDefault();
   });
   stage.addEventListener('contextmenu', (event) => event.preventDefault());
+  // Capture on window: overlays beside the stage must not open the local menu either.
+  window.addEventListener('contextmenu', (event) => {
+    if (event.target?.closest?.('#viewer')) event.preventDefault();
+  }, true);
   let pinch, pinchTimer;
   function changePinch(point, amount) {
     if (!pinch) send({ type: 'magnify', phase: 'begin', ...point, amount: 0 });
@@ -489,6 +493,11 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   }
   function hardwareKey(event) {
     const down = event.type === 'keydown';
+    if (isMacClient && isImeText(event)) {
+      event.preventDefault();
+      if (down) send({ type: 'text', text: event.key });
+      return;
+    }
     const raw = rawKeyCode(event);
     let code;
     if (down) {

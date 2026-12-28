@@ -82,9 +82,9 @@ function startViewer() {
     displaySwitcher?.refresh();
   };
   const getPrefs = () => prefs;
-  let swapCtrlCmd = false;
+  let swapCtrlCmd = true;
   try {
-    swapCtrlCmd = localStorage.getItem('tailremote.swapCtrlCmd') === '1';
+    swapCtrlCmd = localStorage.getItem('tailremote.swapCtrlCmd') !== '0';
   } catch {}
   const getSwapCtrlCmd = () => swapCtrlCmd;
   const setSwapCtrlCmd = (enabled) => {

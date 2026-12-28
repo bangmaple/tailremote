@@ -1,6 +1,7 @@
 #include "tr_host_internal.h"
 #include "util/tr_curl.h"
 
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,28 +65,24 @@ static bool check_peer_reverse_control(const char *peer_dns, uint16_t https_port
 }
 
 static void release_pending_offer_locked(tr_host_t *host, uint64_t offer_id,
-                                         bool *out_invalidated, bool *out_replaced) {
+                                         bool *out_invalidated) {
     bool invalidated = false;
-    bool replaced = false;
     for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
         if (host->pending_offers_list[i].active && host->pending_offers_list[i].id == offer_id) {
             invalidated = host->pending_offers_list[i].invalidated;
-            replaced = host->pending_offers_list[i].replaced;
             memset(&host->pending_offers_list[i], 0, sizeof(host->pending_offers_list[i]));
             if (host->pending_offers > 0) host->pending_offers--;
             if (out_invalidated) *out_invalidated = invalidated;
-            if (out_replaced) *out_replaced = replaced;
             return;
         }
     }
     if (out_invalidated) *out_invalidated = true;
-    if (out_replaced) *out_replaced = false;
 }
 
 static void release_pending_offer(tr_host_t *host, uint64_t offer_id) {
     if (!host) return;
     pthread_mutex_lock(&host->mu);
-    release_pending_offer_locked(host, offer_id, NULL, NULL);
+    release_pending_offer_locked(host, offer_id, NULL);
     bool need_wake = tr_host_update_idle_state_locked(host);
     pthread_mutex_unlock(&host->mu);
     if (need_wake) tr_host_wake_reaper(host);
@@ -133,6 +130,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         return;
     }
     bool want_audio = tr_jv_bool(tr_jv_get(body, "audio"), false);
+    bool redirect_audio = tr_jv_bool(tr_jv_get(body, "redirectAudio"), false);
     bool show_cursor = tr_jv_bool(tr_jv_get(body, "showCursor"), false);
     bool switch_direction = tr_jv_bool(tr_jv_get(body, "switchDirection"), false);
     char client_id[65] = {0};
@@ -210,7 +208,6 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
             snprintf(host->pending_offers_list[pend_slot].client_id,
                      sizeof(host->pending_offers_list[pend_slot].client_id), "%s", client_id);
             host->pending_offers_list[pend_slot].invalidated = false;
-            host->pending_offers_list[pend_slot].replaced = false;
             host->pending_offers++;
             host->vdisp.idle_since_ms = 0;
         }
@@ -324,6 +321,9 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     s->fps = fps;
     s->max_bitrate_bps = max_bps;
     s->target_bitrate_bps = max_bps > 12000000u ? 12000000u : max_bps;
+    double min_mbps = tr_jv_num(tr_jv_get(body, "minBitrateMbps"), 0.3);
+    s->min_bitrate_bps = min_mbps >= 0.3 && min_mbps * 1e6 <= max_bps ? (uint32_t)(min_mbps * 1e6) : 300000u;
+    if (s->target_bitrate_bps < s->min_bitrate_bps) s->target_bitrate_bps = s->min_bitrate_bps;
     s->show_cursor = show_cursor;
     s->audio_enabled = want_audio;
     s->host = host;
@@ -366,6 +366,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         pthread_mutex_lock(&host->mu);
         snprintf(host->last_session_error, sizeof(host->last_session_error),
                  "tailrtc_handle_offer failed (%d)", rc);
+        fprintf(stderr, "offer from %s: SDP negotiation failed\n", owner);
         pthread_mutex_unlock(&host->mu);
         tr_host_teardown_session_resources(s);
         release_pending_offer(host, offer_id);
@@ -388,6 +389,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         pthread_mutex_lock(&host->mu);
         snprintf(host->last_session_error, sizeof(host->last_session_error),
                  "Wayland capture failed to start");
+        fprintf(stderr, "offer from %s: screen capture failed to start\n", owner);
         pthread_mutex_unlock(&host->mu);
         tr_host_teardown_session_resources(s);
         release_pending_offer(host, offer_id);
@@ -405,6 +407,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     }
 
     if (want_audio && rstats.audio_enabled) {
+        if (redirect_audio) tr_host_speakers_redirect(s);
         tr_host_start_audio(s);
     }
 
@@ -414,30 +417,33 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     bool published = false;
     bool stopping_now = false;
     bool offer_invalidated = false;
-    bool offer_replaced = false;
     direct_revoked = false;
     bool need_wake = false;
     tr_session_t *displaced[TR_MAX_SESSIONS];
     int displaced_count = 0;
     pthread_mutex_lock(&host->mu);
     stopping_now = host->stopping;
-    release_pending_offer_locked(host, offer_id, &offer_invalidated, &offer_replaced);
+    release_pending_offer_locked(host, offer_id, &offer_invalidated);
     if (is_direct_req &&
         ((!host->cfg.direct_mode && !host->direct_http) ||
          host->direct_auth_gen != offer_direct_gen)) {
         direct_revoked = true;
     }
-    if (!stopping_now && !direct_revoked && !offer_invalidated && !offer_replaced) {
+    if (!stopping_now && !direct_revoked && !offer_invalidated) {
         if (s->client_id[0]) {
+            /* Two devices may view at once: keep the newest other one, displace the rest. */
+            const tr_session_t *keep = NULL;
+            for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
+                const tr_session_t *e = host->sessions[i];
+                if (e && strcmp(e->client_id, s->client_id) != 0 &&
+                    (!keep || e->created_ms > keep->created_ms)) keep = e;
+            }
             for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
                 tr_session_t *existing = host->sessions[i];
-                if (existing && strcmp(existing->client_id, s->client_id) != 0) {
+                if (existing && strcmp(existing->client_id, s->client_id) != 0 &&
+                    strcmp(existing->client_id, keep->client_id) != 0) {
                     tr_host_detach_session_locked(host, existing);
                     displaced[displaced_count++] = existing;
-                }
-                pending_offer_t *po = &host->pending_offers_list[i];
-                if (po->active && strcmp(po->client_id, s->client_id) != 0) {
-                    po->replaced = true;
                 }
             }
         }
@@ -461,10 +467,16 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         if (displaced[i]->rtc) {
             tailrtc_send_datachannel(displaced[i]->rtc, "session-replaced", 16);
         }
+        fprintf(stderr, "session %.6s (client %.6s): displaced\n", displaced[i]->id, displaced[i]->client_id);
+    }
+    /* The send only queues; closing at once drops it and the kicked viewer reconnects forever. */
+    if (displaced_count > 0) usleep(200000);
+    for (int i = 0; i < displaced_count; ++i) {
         tr_host_teardown_session_resources(displaced[i]);
     }
     if (need_wake) tr_host_wake_reaper(host);
 
+    fprintf(stderr, "offer from %s client %.6s session %.6s: %s\n", owner, s->client_id, s->id, published ? "accepted" : "rejected");
     if (!published) {
         tr_host_teardown_session_resources(s);
         if (direct_revoked) {
@@ -472,8 +484,6 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         } else if (offer_invalidated) {
             tailhttp_send_error(conn, 409, "The other desktop is controlling this one.",
                                 "reverse-control", false);
-        } else if (offer_replaced) {
-            tailhttp_send_error(conn, 404, "Session closed", NULL, false);
         } else {
             tailhttp_send_error(conn, stopping_now ? 503 : 429,
                                 stopping_now ? "Host shutting down" : "Host session limit reached",

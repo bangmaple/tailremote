@@ -87,6 +87,9 @@ void tr_input_mouse_move(tr_input_t *in, double norm_x, double norm_y) {
     g_rec.mouse_y = norm_y;
 }
 
+static double g_rel_x, g_rel_y;
+void tr_input_mouse_relative(tr_input_t *in, double dx, double dy) { (void)in; g_rel_x = dx; g_rel_y = dy; }
+
 void tr_input_mouse_button(tr_input_t *in, uint32_t button_index, bool down) {
     (void)in;
     g_rec.mouse_button_calls++;
@@ -284,6 +287,29 @@ int main(void) {
     CHECK(g_rec.magnify_calls == 0);
 
     reset_rec();
+    uint8_t rel[10] = {0x09, 0};
+    write_le_f32(rel + 2, -3.0f);
+    write_le_f32(rel + 6, 7.0f);
+    tr_host_media_on_datachannel_message(&s, rel, sizeof(rel));
+    const uint8_t press[3] = {0x0a, 2, 1};
+    tr_host_media_on_datachannel_message(&s, press, sizeof(press));
+    CHECK(g_rel_x == -3.0 && g_rel_y == 7.0);
+    CHECK(g_rec.mouse_button_calls == 1 && g_rec.mouse_button == 2u && g_rec.mouse_down);
+    CHECK(g_rec.mouse_move_calls == 0);
+
+    static uint8_t frame[TR_CAMERA_PART * TR_CAMERA_PARTS], part[TR_CAMERA_HEADER + TR_CAMERA_PART];
+    tr_camera_join_t join = { .data = frame };
+    uint8_t head[TR_CAMERA_HEADER] = {0x22, 9, 0, 1, 2, 0, 5, 0xd0, 2};
+    memcpy(part, head, sizeof(head));
+    part[TR_CAMERA_HEADER] = 'z';
+    CHECK(!tr_camera_join(&join, part, TR_CAMERA_HEADER + 3)); /* last part first */
+    part[3] = 0;
+    CHECK(!tr_camera_join(&join, part, TR_CAMERA_HEADER + 3)); /* a short part that is not the last */
+    CHECK(tr_camera_join(&join, part, sizeof(part)));
+    CHECK(join.len == TR_CAMERA_PART + 3 && join.width == 1280 && join.height == 720);
+    CHECK(frame[0] == 'z' && frame[TR_CAMERA_PART] == 'z');
+
+    reset_rec();
     atomic_store(&s.force_idr, false);
     tr_host_media_on_datachannel_message(&s, (const uint8_t *)"request-keyframe", 16);
     CHECK(atomic_load(&s.force_idr) == true);
@@ -293,3 +319,8 @@ int main(void) {
     puts("test_host_media_wire: all checks passed");
     return 0;
 }
+
+void tr_host_mic_write(tr_session_t *s, const uint8_t *pcm, size_t len) { (void)s; (void)pcm; (void)len; }
+void tr_host_camera_write(tr_session_t *s, const uint8_t *msg, size_t len) { (void)s; (void)msg; (void)len; }
+void tr_host_devices_release(tr_session_t *s) { (void)s; }
+void tr_host_speakers_redirect(tr_session_t *s) { (void)s; }

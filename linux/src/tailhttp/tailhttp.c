@@ -165,6 +165,7 @@ static void *accept_loop(void *arg) {
             struct sockaddr_storage ss;
             socklen_t slen = sizeof(ss);
             int cfd = accept(srv->listen_fd, (struct sockaddr *)&ss, &slen);
+            if (cfd >= 0) (void)fcntl(cfd, F_SETFD, FD_CLOEXEC); /* keep children off client sockets */
             if (cfd < 0) continue;
 
             if (atomic_load(&srv->active_conns) >= TAILHTTP_MAX_CONNS) {
@@ -235,7 +236,7 @@ int tailhttp_start(tailhttp_server_t *srv) {
     if (!srv || srv->started) return -1;
     if (pipe(srv->wake_pipe) != 0) return -1;
 
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         close(srv->wake_pipe[0]);
         close(srv->wake_pipe[1]);

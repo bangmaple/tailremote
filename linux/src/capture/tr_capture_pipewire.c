@@ -328,6 +328,7 @@ static void on_stream_process(void *userdata) {
     }
 
     struct pw_buffer *b;
+    bool fresh = false;
     while ((b = pw_stream_dequeue_buffer(pw->stream))) {
         if (!pw->has_format || !pw->on_frame || !b->buffer || b->buffer->n_datas < 1) {
             pw_stream_queue_buffer(pw->stream, b);
@@ -340,11 +341,24 @@ static void on_stream_process(void *userdata) {
             !(d->chunk->flags & SPA_CHUNK_FLAG_CORRUPTED)) {
             if (pw->last_buffer) pw_stream_queue_buffer(pw->stream, pw->last_buffer);
             pw->last_buffer = b;
+            fresh = true;
         } else {
             pw_stream_queue_buffer(pw->stream, b);
         }
     }
-    if (pw->last_buffer) emit_buffer(pw, pw->last_buffer);
+    if (pw->on_frame && pw->has_cursor_pos) {
+        bool visible = tr_pw_cursor_state_is_cursor_visible(&pw->cursor);
+        if (pw->cursor_x != pw->told_x || pw->cursor_y != pw->told_y || visible != pw->told_visible) {
+            pw->told_x = pw->cursor_x;
+            pw->told_y = pw->cursor_y;
+            pw->told_visible = visible;
+            tr_frame_t moved = { .width = pw->width, .height = pw->height, .dmabuf_fd = -1, .cursor_only = true,
+                                 .cursor_visible = visible, .cursor_x = pw->cursor_x, .cursor_y = pw->cursor_y };
+            pw->on_frame(&moved, pw->userdata);
+        }
+    }
+    /* A pointer move alone changes the picture only when the pointer is drawn into it. */
+    if (pw->last_buffer && (fresh || atomic_load(&pw->show_cursor))) emit_buffer(pw, pw->last_buffer);
 }
 
 static const struct pw_stream_events k_pw_stream_events = {

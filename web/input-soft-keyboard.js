@@ -17,6 +17,12 @@ export const swapCodes = {
 export const isMetaCode = (code) => code === 'MetaLeft' || code === 'MetaRight';
 export const swapModBits = (flags) => (flags & ~10) | ((flags & 2) << 2) | ((flags & 8) >> 2);
 
+// Mac IMEs (PHTV, OpenKey) post composed characters on a fake KeyA, so the physical code is wrong.
+export function isImeText(event) {
+  if (event.ctrlKey || event.metaKey || event.altKey || [...(event.key || '')].length !== 1) return false;
+  return event.key.codePointAt(0) > 127 || (event.code === 'KeyA' && event.key.toLowerCase() !== 'a');
+}
+
 export function canSwapCtrlCmd(hostPlatform, touchViewer = false) {
   if (touchViewer || !hostPlatform) return false;
   const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '';

@@ -132,9 +132,17 @@ typedef struct tailrtc_bwe_s {
     double rtt_win_cur_ms;
     double rtt_win_prev_ms;
     int64_t rtt_win_start_us;
+
+    /* Soft floor, on when the caller asks for a minimum above the default: see tailrtc_bwe_apply_floor. */
+    uint32_t floor_max_bps;
+    uint32_t floor_bps;
+    int64_t floor_change_us;
 } tailrtc_bwe_t;
 
 void tailrtc_bwe_init(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps);
+/* Screen content idles far below the link rate and the estimate sinks with it. The floor holds the rate up,
+ * backs off by 30% a second while the link loses packets or queues, and returns 2 Mbps per clean 5 s. */
+uint32_t tailrtc_bwe_apply_floor(tailrtc_bwe_t *bwe, uint32_t target_bps, int64_t now_us);
 void tailrtc_bwe_set_limits(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps);
 void tailrtc_bwe_on_rtt(tailrtc_bwe_t *bwe, double rtt_ms, int64_t now_us);
 int tailrtc_bwe_on_initial_rtt(tailrtc_bwe_t *bwe, double rtt_ms, uint32_t *out_new_target_bps);

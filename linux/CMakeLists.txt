@@ -32,6 +32,7 @@ pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 pkg_check_modules(PIPEWIRE QUIET IMPORTED_TARGET libpipewire-0.3)
 pkg_check_modules(SYSTEMD QUIET IMPORTED_TARGET libsystemd)
+pkg_check_modules(AVCODEC REQUIRED IMPORTED_TARGET libavcodec libavutil) # webcam H.264
 pkg_check_modules(LIBEI QUIET IMPORTED_TARGET libei-1.0>=1.1)
 
 set(TR_WL_GENERATED_HDRS "")
@@ -141,6 +142,7 @@ set(TR_LINUX_SOURCES
   src/host/tr_host_offer.c
   src/host/tr_host_sessions.c
   src/host/tr_host_transfer.c
+  src/host/tr_host_native.c
   src/host/tr_update.c
   src/capture/tr_capture_hypr.c
   src/capture/tr_capture_displays.c
@@ -236,6 +238,7 @@ target_link_libraries(tailremote PRIVATE
   pthread
   m
 )
+target_link_libraries(tailremote PRIVATE PkgConfig::AVCODEC)
 if(PIPEWIRE_FOUND)
   target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_PIPEWIRE=1)
   target_link_libraries(tailremote PRIVATE PkgConfig::PIPEWIRE)

@@ -310,3 +310,8 @@ int main(void) {
     printf("test_peers_auth: PASS\n");
     return 0;
 }
+
+void tr_host_handle_file_list(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) { (void)host; (void)conn; (void)req; }
+void tr_host_handle_camera(tailhttp_conn_t *conn, const tailhttp_req_t *req) { (void)conn; (void)req; }
+void tr_host_handle_file_get(tailhttp_conn_t *conn, const tailhttp_req_t *req) { (void)conn; (void)req; }
+void tr_host_handle_clipboard_image(tailhttp_conn_t *conn, const tailhttp_req_t *req) { (void)conn; (void)req; }

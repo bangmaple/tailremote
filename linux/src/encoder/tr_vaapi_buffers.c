@@ -22,7 +22,7 @@ typedef struct {
 } va_misc_fps_t;
 
 static uint32_t compute_vbv_bits(uint32_t bitrate_bps) {
-    uint32_t vbv = bitrate_bps / 4U;
+    uint32_t vbv = bitrate_bps / 10U; /* 100 ms */
     if (vbv < 65536U) {
         vbv = 65536U;
     }
@@ -82,7 +82,7 @@ static int add_rate_control_buffers(tr_vaapi_ctx_t *enc, bool include_fps,
         rc.type                                 = VAEncMiscParameterTypeRateControl;
         rc.param.bits_per_second                = enc->bitrate_bps;
         rc.param.target_percentage              = (enc->rc_mode == VA_RC_CBR) ? 100U : 90U;
-        rc.param.window_size                    = 500U; /* 500 ms */
+        rc.param.window_size                    = 100U; /* ms: caps the burst a keyframe sends */
         rc.param.initial_qp                     = 26U;
         rc.param.min_qp                         = 16U;
         rc.param.max_qp                         = 48U;

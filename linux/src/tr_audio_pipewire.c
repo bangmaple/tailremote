@@ -18,7 +18,7 @@
 enum {
     TR_AUDIO_SAMPLE_RATE = 48000,
     TR_AUDIO_CHANNELS    = 2,
-    TR_AUDIO_FRAME_SIZE  = 960, /* 20 ms at 48 kHz */
+    TR_AUDIO_FRAME_SIZE  = 480, /* 10 ms at 48 kHz */
     TR_AUDIO_BITRATE_BPS = 128000,
     TR_AUDIO_MAX_PACKET  = TAILRTC_AUDIO_MAX_PAYLOAD,
 };
@@ -117,7 +117,7 @@ static void on_stream_process(void *userdata) {
                         audio->next_pts_us = monotonic_us();
                     }
                     audio->on_opus_pkt(pkt, (size_t)pkt_len, audio->next_pts_us, audio->userdata);
-                    audio->next_pts_us += 20000; /* 20 ms */
+                    audio->next_pts_us += 10000; /* 10 ms */
                 }
             }
             audio->accum_frames = 0;
@@ -179,7 +179,7 @@ int tr_audio_start(tr_audio_t *audio) {
         PW_KEY_MEDIA_CATEGORY, "Capture",
         PW_KEY_MEDIA_ROLE, "Music",
         PW_KEY_STREAM_CAPTURE_SINK, "true",
-        PW_KEY_NODE_LATENCY, "960/48000",
+        PW_KEY_NODE_LATENCY, "480/48000",
         NULL);
 
     audio->stream = pw_stream_new_simple(

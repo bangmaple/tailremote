@@ -53,6 +53,10 @@ typedef struct {
     bool is_dmabuf;
     bool is_settle;         /* true for post-stop static refinement frames */
     bool y_invert;
+    /* No picture: only the pointer moved or was hidden. */
+    bool cursor_only;
+    bool cursor_visible;
+    int32_t cursor_x, cursor_y;
 } tr_frame_t;
 
 typedef void (*tr_frame_cb)(const tr_frame_t *frame, void *userdata);

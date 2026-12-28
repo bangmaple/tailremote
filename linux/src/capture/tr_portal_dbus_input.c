@@ -39,10 +39,9 @@ static int portal_input_call(void *ctx, enum tr_portal_input op,
             r = sd_bus_message_append(m, "iu", code, state); break;
         }
     }
-    if (r >= 0) {
-        (void)sd_bus_message_set_expect_reply(m, 0);
-        r = sd_bus_send(ps->bus, m, NULL);
-    }
+    /* Wait for each reply: the portal handles calls on a thread pool, so events sent back to
+     * back can overtake each other, and a release that passes its press leaves the key stuck. */
+    if (r >= 0) r = sd_bus_call(ps->bus, m, 500000, NULL, NULL);
     sd_bus_message_unref(m);
 done:
     pthread_mutex_unlock(&ps->mu);

@@ -46,10 +46,28 @@ static void on_encoded_packet(const tr_encoded_pkt_t *pkt, void *userdata) {
     s->total_encode_sec += pkt->encode_ms / 1000.0;
 }
 
+/* [0x13, x u16, y u16, visible], both axes 0..65535 across the picture. */
+static void report_cursor(tr_session_t *s, const tr_frame_t *frame) {
+    if (!atomic_load(&s->report_cursor) || frame->width < 2 || frame->height < 2) return;
+    int64_t x = (int64_t)frame->cursor_x * 65535 / (frame->width - 1);
+    int64_t y = (int64_t)frame->cursor_y * 65535 / (frame->height - 1);
+    x = x < 0 ? 0 : x > 65535 ? 65535 : x;
+    y = y < 0 ? 0 : y > 65535 ? 65535 : y;
+    const uint8_t msg[6] = { 0x13u, (uint8_t)x, (uint8_t)(x >> 8), (uint8_t)y, (uint8_t)(y >> 8),
+                             frame->cursor_visible };
+    pthread_mutex_lock(&s->media_mu);
+    if (s->rtc) tailrtc_send_datachannel_binary(s->rtc, msg, sizeof(msg));
+    pthread_mutex_unlock(&s->media_mu);
+}
+
 static void on_capture_frame(const tr_frame_t *frame, void *userdata) {
     tr_session_t *s = (tr_session_t *)userdata;
     if (!s || !frame || frame->width == 0 || frame->height == 0) return;
     if (!atomic_load(&s->connected) || atomic_load(&s->tearing_down)) return;
+    if (frame->cursor_only) {
+        report_cursor(s, frame);
+        return;
+    }
 
     pthread_mutex_lock(&s->media_mu);
     bool congested = false;
@@ -155,6 +173,7 @@ static void on_audio_packet(const uint8_t *opus_data, size_t opus_len,
 static void on_rtc_connected(void *userdata) {
     tr_session_t *s = (tr_session_t *)userdata;
     if (!s || atomic_load(&s->tearing_down)) return;
+    fprintf(stderr, "session %.6s (%s): connected\n", s->id, s->owner);
     atomic_store(&s->connected, true);
     atomic_store(&s->disconnected_ms, 0);
     atomic_store(&s->force_idr, true);
@@ -177,6 +196,7 @@ static void on_rtc_connected(void *userdata) {
 static void on_rtc_disconnected(void *userdata) {
     tr_session_t *s = (tr_session_t *)userdata;
     if (!s) return;
+    fprintf(stderr, "session %.6s (%s): disconnected\n", s->id, s->owner);
     atomic_store(&s->connected, false);
     atomic_store(&s->disconnected_ms, tr_host_now_ms());
     pthread_mutex_lock(&s->media_mu);
@@ -255,6 +275,15 @@ void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, 
         tr_input_mouse_button(in, button, op == 0x02);
         return;
     }
+    /* Game mode: relative movement, and buttons that must not warp the pointer. */
+    if (op == 0x09 && len == 10 && in) {
+        tr_input_mouse_relative(in, (double)read_le_f32(data + 2), (double)read_le_f32(data + 6));
+        return;
+    }
+    if (op == 0x0a && len == 3 && in) {
+        tr_input_mouse_button(in, data[1], data[2] != 0);
+        return;
+    }
     if (op == 0x04 && len == 15 && in) {
         uint8_t flags = data[2];
         if (flags & 0x02) {
@@ -267,14 +296,16 @@ void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, 
         tr_input_mouse_wheel(in, (double)dx, (double)dy);
         return;
     }
-    if ((op == 0x05 || op == 0x06) && len >= 5 && in) {
+    /* 0x0C is a whole key stroke: a network stall cannot come between press and release. */
+    if ((op == 0x05 || op == 0x06 || op == 0x0C) && len >= 5 && in) {
         uint8_t mods = data[1];
         uint8_t code_len = data[3];
         if ((size_t)4 + code_len <= len) {
             char code[256];
             memcpy(code, data + 4, code_len);
             code[code_len] = '\0';
-            tr_input_key(in, code, op == 0x05, mods);
+            tr_input_key(in, code, op != 0x06, mods);
+            if (op == 0x0C) tr_input_key(in, code, false, mods);
         }
         return;
     }
@@ -312,6 +343,21 @@ void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, 
         return;
     }
 
+    if (op == 0x0B && len == 2) {
+        atomic_store(&s->report_cursor, data[1] != 0);
+        return;
+    }
+
+    if (op == 0x22 && len >= 5) {
+        tr_host_camera_write(s, data, len);
+        return;
+    }
+
+    if (op == 0x20 && len > 1) {
+        tr_host_mic_write(s, data + 1, len - 1);
+        return;
+    }
+
     if (len == 16 && memcmp(data, "request-keyframe", 16) == 0) {
         atomic_store(&s->force_idr, true);
         pthread_mutex_lock(&s->media_mu);
@@ -339,7 +385,7 @@ tailrtc_t *tr_host_create_rtc(tr_session_t *s) {
     rcfg.on_datachannel_open = on_rtc_datachannel_open;
     rcfg.on_datachannel_message = on_rtc_datachannel_message;
     rcfg.max_bitrate_bps = s->max_bitrate_bps;
-    rcfg.min_bitrate_bps = 300000u;
+    rcfg.min_bitrate_bps = s->min_bitrate_bps ? s->min_bitrate_bps : 300000u;
     rcfg.mtu = 1200;
     rcfg.tailscale_only = (!s->direct && !s->host->cfg.allow_local_offer) ? 1 : 0;
 
@@ -381,6 +427,7 @@ void tr_host_teardown_session_resources(tr_session_t *s) {
         tailrtc_destroy(s->rtc);
         s->rtc = NULL;
     }
+    tr_host_devices_release(s);
     if (s->input) {
         tr_input_destroy(s->input);
         s->input = NULL;

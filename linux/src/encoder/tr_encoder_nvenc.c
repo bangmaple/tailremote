@@ -33,7 +33,7 @@ static int register_cuda_input(tr_nvenc_ctx_t *enc, NV_ENC_BUFFER_FORMAT fmt) {
 }
 
 static uint32_t compute_vbv_bits(uint32_t bitrate_bps) {
-    uint32_t vbv = bitrate_bps / 4U;
+    uint32_t vbv = bitrate_bps / 10U; /* 100 ms: caps the burst a keyframe sends */
     if (vbv < 65536U) {
         vbv = 65536U;
     }
@@ -164,8 +164,8 @@ void *tr_nvenc_create(const tr_encoder_cfg_t *cfg, tr_packet_cb on_pkt, void *us
         return NULL;
     }
 
-    /* Fetch ultra-low-latency preset config (P1, fallback P2) */
-    NV_ENC_GUID preset_guid = NV_ENC_PRESET_P1_GUID;
+    /* Fetch ultra-low-latency preset config (P4 for sharper text, fallback P2) */
+    NV_ENC_GUID preset_guid = NV_ENC_PRESET_P4_GUID;
     NV_ENC_PRESET_CONFIG preset_cfg;
     memset(&preset_cfg, 0, sizeof(preset_cfg));
     preset_cfg.version           = NV_ENC_PRESET_CONFIG_VER;
@@ -175,6 +175,7 @@ void *tr_nvenc_create(const tr_encoder_cfg_t *cfg, tr_packet_cb on_pkt, void *us
         enc->nv_enc, codec_guid, preset_guid,
         NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &preset_cfg);
     if (st != NV_ENC_SUCCESS) {
+        fprintf(stderr, "[nvenc] preset P4 refused (%d), using P2\n", (int)st);
         preset_guid = NV_ENC_PRESET_P2_GUID;
         memset(&preset_cfg, 0, sizeof(preset_cfg));
         preset_cfg.version           = NV_ENC_PRESET_CONFIG_VER;
@@ -204,6 +205,7 @@ void *tr_nvenc_create(const tr_encoder_cfg_t *cfg, tr_packet_cb on_pkt, void *us
     enc->enc_cfg.rcParams.vbvBufferSize         = vbv;
     enc->enc_cfg.rcParams.vbvInitialDelay       = vbv;
     enc->enc_cfg.rcParams.zeroReorderDelay      = 1;
+    enc->enc_cfg.rcParams.enableAQ              = 1;
     enc->enc_cfg.rcParams.enableLookahead       = 0;
     enc->enc_cfg.rcParams.multiPass             = NV_ENC_MULTI_PASS_DISABLED;
     enc->enc_cfg.rcParams.lowDelayKeyFrameScale = 1;

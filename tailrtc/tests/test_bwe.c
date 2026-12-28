@@ -54,6 +54,24 @@ static size_t build_twcc_rl_small(uint8_t *buf,
     return pos;
 }
 
+static void test_soft_floor(void)
+{
+    tailrtc_bwe_t bwe;
+    tailrtc_bwe_init(&bwe, 20000000u, 50000000u);
+    CHECK(bwe.min_bps == 300000u);
+    CHECK(tailrtc_bwe_apply_floor(&bwe, 3000000u, 10000000) == 20000000u);
+    bwe.last_loss_rate = 0.2;
+    CHECK(tailrtc_bwe_apply_floor(&bwe, 3000000u, 20000000) == 3000000u);
+    CHECK(bwe.floor_bps == 14000000u);
+    (void)tailrtc_bwe_apply_floor(&bwe, 3000000u, 20500000);
+    CHECK(bwe.floor_bps == 14000000u); /* one cut a second */
+    bwe.last_loss_rate = 0.0;
+    CHECK(tailrtc_bwe_apply_floor(&bwe, 3000000u, 26000000) == 16000000u);
+
+    tailrtc_bwe_init(&bwe, 300000u, 50000000u);
+    CHECK(tailrtc_bwe_apply_floor(&bwe, 3000000u, 10000000) == 3000000u);
+}
+
 static void test_twcc_malformed_and_truncated(void)
 {
     tailrtc_bwe_t bwe;
@@ -1217,6 +1235,7 @@ static void test_wan_app_limited_burst_and_lan_ramp(void)
 
 int main(void)
 {
+    test_soft_floor();
     test_twcc_malformed_and_truncated();
     test_trendline_overuse_and_recovery();
     test_twcc_status_vector_and_loss();

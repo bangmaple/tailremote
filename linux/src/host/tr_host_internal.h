@@ -1,5 +1,8 @@
 #pragma once
 
+#include <stdio.h>
+
+#include "tr_camera_join.h"
 #include "tr_host.h"
 #include "tr_capture_fit.h"
 #include "tr_vdisp_state.h"
@@ -30,7 +33,6 @@ typedef struct {
     char owner[64];
     char client_id[65];
     bool invalidated;
-    bool replaced;
 } pending_offer_t;
 
 typedef struct {
@@ -49,6 +51,7 @@ typedef struct tr_session {
     bool direct;
     int fps;
     uint32_t max_bitrate_bps;
+    uint32_t min_bitrate_bps; /* floor the client asked for, so motion stays sharp */
     bool show_cursor;
     bool audio_enabled;
     tr_codec_t codec;
@@ -62,6 +65,17 @@ typedef struct tr_session {
     tr_capture_t *cap;
     tr_encoder_t *enc;
     tr_audio_t *audio;
+    bool redirected_speakers;
+    FILE *mic;
+    struct AVCodecContext *mic_decoder; /* the client sends Opus */
+    struct AVFrame *mic_frame;
+    tr_camera_join_t camera;
+    bool camera_open;
+    int camera_fd;
+    uint16_t camera_width, camera_height;
+    struct AVCodecContext *camera_decoder;
+    struct AVFrame *camera_picture;
+    uint8_t *camera_raw;
     tr_input_t *input;
 
     pthread_mutex_t media_mu;
@@ -70,6 +84,7 @@ typedef struct tr_session {
     atomic_bool pacer_active;
     atomic_bool tearing_down;
     atomic_bool capture_dmabuf;
+    atomic_bool report_cursor; /* the client draws the pointer and wants its position */
     atomic_bool codec_mismatch;
     atomic_uint_least32_t pending_bitrate_bps;
     atomic_bool pending_bitrate_dirty;
@@ -182,6 +197,15 @@ void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, 
 tailrtc_t *tr_host_create_rtc(tr_session_t *s);
 tr_capture_t *tr_host_create_capture(tr_session_t *s);
 void tr_host_start_audio(tr_session_t *s);
+void tr_host_speakers_redirect(tr_session_t *s);
+void tr_host_mic_write(tr_session_t *s, const uint8_t *pcm, size_t len);
+void tr_host_camera_write(tr_session_t *s, const uint8_t *msg, size_t len);
+void tr_host_devices_release(tr_session_t *s);
+void tr_host_handle_camera(tailhttp_conn_t *conn, const tailhttp_req_t *req);
+void tr_host_handle_file_list(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
+void tr_host_handle_file_get(tailhttp_conn_t *conn, const tailhttp_req_t *req);
+void tr_host_clipboard_files(tr_jb_t *jb);
+void tr_host_handle_clipboard_image(tailhttp_conn_t *conn, const tailhttp_req_t *req);
 void tr_host_teardown_session_resources(tr_session_t *s);
 
 /* tr_host_offer.c */

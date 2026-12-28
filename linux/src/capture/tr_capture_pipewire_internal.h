@@ -46,4 +46,6 @@ struct tr_capture_pw {
     int32_t cursor_x;
     int32_t cursor_y;
     bool has_cursor_pos;
+    int32_t told_x, told_y;
+    bool told_visible;
 };

@@ -1,6 +1,7 @@
 #include "tailrtc_internal.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #define BWE_DEFAULT_MIN_BPS 300000u
@@ -31,6 +32,10 @@ void tailrtc_bwe_init(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps)
 {
     if (!bwe) return;
     memset(bwe, 0, sizeof(*bwe));
+    if (min_bps > BWE_DEFAULT_MIN_BPS) {
+        bwe->floor_max_bps = bwe->floor_bps = min_bps;
+        min_bps = BWE_DEFAULT_MIN_BPS;
+    }
     bwe->min_bps = min_bps > 0 ? min_bps : BWE_DEFAULT_MIN_BPS;
     bwe->max_bps = max_bps > 0 ? max_bps : BWE_DEFAULT_MAX_BPS;
     if (bwe->max_bps < bwe->min_bps) bwe->max_bps = bwe->min_bps;
@@ -43,6 +48,28 @@ void tailrtc_bwe_init(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps)
     bwe->threshold_ms = 12.5;
     bwe->bw_state = TAILRTC_BW_NORMAL;
     bwe->rate_state = 0; /* INCREASE */
+}
+
+uint32_t tailrtc_bwe_apply_floor(tailrtc_bwe_t *bwe, uint32_t target_bps, int64_t now_us)
+{
+    if (bwe->floor_max_bps == 0u) return target_bps;
+    int congested = bwe->last_loss_rate > 0.05 || bwe->qdelay_ms > 100.0;
+    uint32_t before = bwe->floor_bps;
+    if (congested && now_us - bwe->floor_change_us >= 1000000LL) {
+        bwe->floor_bps = clamp_u32(0.7 * (double)before, bwe->min_bps, bwe->floor_max_bps);
+        bwe->floor_change_us = now_us;
+    } else if (!congested && now_us - bwe->floor_change_us >= 5000000LL) {
+        bwe->floor_bps = clamp_u32((double)before + 2000000.0, bwe->min_bps, bwe->floor_max_bps);
+        bwe->floor_change_us = now_us;
+    }
+    if (bwe->floor_bps != before) {
+        fprintf(stderr, "[bwe] floor %.1f Mbps (loss %.0f%%, queue %.0f ms)\n",
+                bwe->floor_bps / 1e6, bwe->last_loss_rate * 100.0, bwe->qdelay_ms);
+    }
+    uint32_t floor_bps = bwe->floor_bps < bwe->max_bps ? bwe->floor_bps : bwe->max_bps;
+    if (congested || target_bps >= floor_bps) return target_bps;
+    if (bwe->delay_target_bps < floor_bps) bwe->delay_target_bps = floor_bps;
+    return floor_bps;
 }
 
 void tailrtc_bwe_set_limits(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps)
@@ -892,6 +919,7 @@ int tailrtc_bwe_on_twcc_feedback(tailrtc_bwe_t *bwe,
         if (drain_bps < drain_floor) drain_bps = drain_floor;
         if (drain_bps < combined) combined = drain_bps;
     }
+    combined = tailrtc_bwe_apply_floor(bwe, combined, now_us);
     bwe->target_bps = clamp_u32((double)combined, bwe->min_bps, bwe->max_bps);
 
     /* Notify when bitrate changes by > 5% or every 200 ms if changed */
