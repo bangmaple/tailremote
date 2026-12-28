@@ -551,6 +551,79 @@ bool tr_settings_save_share_tab_is_direct(bool is_direct) {
     return ok;
 }
 
+const char *const tr_server_switch_names[TR_SERVER_SWITCH_COUNT] = {
+    "sound", "input", "microphone", "camera", "clipboard", "files",
+};
+
+bool tr_settings_apply_server(const tr_jv_t *obj, tr_server_settings_t *out) {
+    if (!tr_jv_is_obj(obj)) return false;
+    tr_server_settings_t next = *out;
+    const tr_jv_t *v = tr_jv_get(obj, "maxFps");
+    if (v) {
+        int64_t fps = tr_jv_is_int(v) ? tr_jv_i64(v, -1) : -1;
+        if (fps != 0 && fps != 30 && fps != 60 && fps != 90 && fps != 120) return false;
+        next.max_fps = (int)fps;
+    }
+    v = tr_jv_get(obj, "maxBitrateMbps");
+    if (v) {
+        int64_t mbps = tr_jv_is_int(v) ? tr_jv_i64(v, -1) : -1;
+        if (mbps < 0 || mbps > 50) return false;
+        next.max_bitrate_mbps = (int)mbps;
+    }
+    for (int i = 0; i < TR_SERVER_SWITCH_COUNT; ++i) {
+        v = tr_jv_get(obj, tr_server_switch_names[i]);
+        if (!v) continue;
+        if (!tr_jv_is_bool(v)) return false;
+        if (tr_jv_bool(v, true)) next.off &= ~(1u << i);
+        else next.off |= 1u << i;
+    }
+    *out = next;
+    return true;
+}
+
+void tr_settings_write_server(tr_jb_t *jb, const tr_server_settings_t *s) {
+    tr_jb_kv_int(jb, "maxFps", s->max_fps);
+    tr_jb_kv_int(jb, "maxBitrateMbps", s->max_bitrate_mbps);
+    for (int i = 0; i < TR_SERVER_SWITCH_COUNT; ++i) {
+        tr_jb_kv_bool(jb, tr_server_switch_names[i], (s->off & (1u << i)) == 0);
+    }
+}
+
+void tr_settings_load_server(tr_server_settings_t *out) {
+    memset(out, 0, sizeof(*out));
+    tr_jv_t *root = read_settings_doc();
+    const tr_jv_t *saved = tr_jv_get(root, "server");
+    char path[PATH_MAX];
+    struct stat st;
+    bool unreadable = !root && tr_settings_path(path, sizeof(path)) && (lstat(path, &st) == 0 || errno != ENOENT);
+    if (unreadable || (saved && !tr_settings_apply_server(saved, out))) {
+        /* A damaged file must not switch things back on. */
+        out->off = (1u << TR_SERVER_SWITCH_COUNT) - 1u;
+        fprintf(stderr, "settings: \"server\" is not valid; everything optional is off until it is saved again\n");
+    }
+    tr_json_free(root);
+}
+
+bool tr_settings_save_server(const tr_server_settings_t *s) {
+    char path[PATH_MAX];
+    if (!tr_settings_path(path, sizeof(path))) return false;
+    int lock_fd = tr_settings_lock_acquire(path);
+    if (lock_fd < 0) return false;
+    tr_jv_t *root = read_settings_doc();
+    tr_jb_t jb;
+    tr_jb_init(&jb, 512);
+    tr_jb_obj_begin(&jb);
+    copy_other_root_keys(&jb, root, "server", NULL);
+    tr_jb_kv_obj_begin(&jb, "server");
+    tr_settings_write_server(&jb, s);
+    tr_jb_obj_end(&jb);
+    tr_jb_obj_end(&jb);
+    tr_json_free(root);
+    bool ok = write_jb_atomic_locked(path, &jb);
+    tr_settings_lock_release(lock_fd);
+    return ok;
+}
+
 bool tr_settings_is_valid_device_id(const char *s) {
     if (!s) return false;
     size_t len = strlen(s);

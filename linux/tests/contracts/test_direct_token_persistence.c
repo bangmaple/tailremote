@@ -259,3 +259,5 @@ int main(void) {
     printf("test_direct_token_persistence: PASS\n");
     return 0;
 }
+
+void tr_host_server_settings_set(tr_host_t *host, const tr_server_settings_t *s) { (void)host; (void)s; }

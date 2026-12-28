@@ -309,6 +309,7 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
         uint32_t new_cap = 0;
         bool has_bitrate = tr_jv_bool(tr_jv_get(body, "updateBitrate"), false) &&
                            tr_host_parse_bitrate_limit(body, &new_cap);
+        tr_host_cap_stream(host, &new_fps, &new_cap);
 
         const tr_jv_t *sc = tr_jv_get(body, "showCursor");
         bool has_cursor = tr_jv_is_bool(sc);
@@ -416,6 +417,7 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
         uint32_t new_limit = 0;
         bool has_bitrate = tr_jv_bool(tr_jv_get(body, "updateBitrate"), false) &&
                            tr_host_parse_bitrate_limit(body, &new_limit);
+        tr_host_cap_stream(host, &new_fps, &new_limit);
         const tr_jv_t *cursor = tr_jv_get(body, "showCursor");
         char old_display[sizeof(s->display_id)];
         memcpy(old_display, s->display_id, sizeof(old_display));

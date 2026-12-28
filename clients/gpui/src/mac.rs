@@ -1,28 +1,19 @@
-//! macOS keyboard capture and two-way clipboard sync.
+//! macOS keyboard and pointer capture.
 
 use block2::RcBlock;
-use clipboard_rs::common::RustImage;
-use clipboard_rs::{Clipboard, ClipboardContext, RustImageData};
 use futures::channel::mpsc::UnboundedSender;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSPasteboard};
-use serde_json::json;
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
-use std::time::Duration;
 
-use crate::api::{Api, Result};
+use crate::clipboard::Clip;
 use crate::net::{ToNet, Ui};
 
-pub enum Clip {
-    /// The window got focus: send what was copied here.
-    Push,
-    /// The window lost focus or the user copied: fetch what was copied there.
-    Pull,
-}
+pub const CHORD: &str = "⌃⌥";
+pub const HERE: &str = "This Mac";
 
 /// DOM `KeyboardEvent.code` for a macOS virtual key code.
 pub fn dom_code(key: u16) -> Option<&'static str> {
@@ -311,19 +302,6 @@ pub fn capture_keyboard(tx: mpsc::Sender<ToNet>, ui: UnboundedSender<Ui>, clip: 
     std::mem::forget(monitor);
 }
 
-/// The host takes a clipboard picture up to 4 MB.
-const MAX_PICTURE: usize = 4 << 20;
-
-fn picture(files: &[PathBuf]) -> Option<Vec<u8>> {
-    let [file] = files else { return None };
-    let ext = file.extension()?.to_str()?.to_ascii_lowercase();
-    if !["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"].contains(&ext.as_str()) {
-        return None;
-    }
-    let png = RustImageData::from_path(file.to_str()?).ok()?.to_png().ok()?;
-    Some(png.get_bytes().to_vec()).filter(|p| p.len() <= MAX_PICTURE)
-}
-
 /// The app is active and its window is the one being typed into, on the desktop being shown.
 /// Switching desktops does not always tell the window it lost focus, so this is asked repeatedly.
 pub fn in_front() -> bool {
@@ -344,129 +322,8 @@ pub fn left_button_event() -> bool {
         .is_some_and(|e| matches!(e.r#type(), NSEventType::LeftMouseDown | NSEventType::LeftMouseUp))
 }
 
-fn change_count() -> isize {
+pub fn change_count() -> isize {
     NSPasteboard::generalPasteboard().changeCount()
-}
-
-struct Sync {
-    api: Api,
-    ui: UnboundedSender<Ui>,
-    local_count: isize,
-    remote_seen: String,
-}
-
-impl Sync {
-    fn note(&self, s: String) {
-        let _ = self.ui.unbounded_send(Ui::Status(s));
-    }
-
-    fn remote_state(&self) -> Result<(serde_json::Value, Vec<u8>, String)> {
-        let v = self.api.get_json("/api/clipboard")?;
-        let image = if v["image"].as_bool() == Some(true) {
-            self.api.get_bytes("/api/clipboard/image")?
-        } else {
-            Vec::new()
-        };
-        let signature = if image.is_empty() {
-            v.to_string()
-        } else {
-            let sum = image.iter().fold(0u64, |h, &b| h.wrapping_mul(1099511628211) ^ b as u64);
-            format!("image {} {sum}", image.len())
-        };
-        Ok((v, image, signature))
-    }
-
-    fn push(&mut self) -> Result<()> {
-        let count = change_count();
-        if count == self.local_count {
-            return Ok(());
-        }
-        self.local_count = count;
-        let board = ClipboardContext::new()?;
-        let files: Vec<PathBuf> = board
-            .get_files()
-            .unwrap_or_default()
-            .iter()
-            .map(|f| PathBuf::from(f.strip_prefix("file://").unwrap_or(f)))
-            .filter(|p| p.exists())
-            .collect();
-        // A copied picture file is sent as a picture, so it pastes as one instead of a file:// path.
-        if let Some(png) = picture(&files) {
-            self.api.post_bytes("/api/clipboard/image", &png)?;
-        } else if !files.is_empty() {
-            let progress = |name: &str| self.note(format!("Copying to host: {name}"));
-            let names = files.iter().map(|f| self.api.upload(f, "clipboard", "", &progress)).collect::<Result<Vec<_>>>()?;
-            self.api.set_clipboard_files(&names)?;
-            self.note(String::new());
-        } else if let Ok(image) = board.get_image() {
-            let png = image.to_png()?;
-            if png.get_bytes().len() > MAX_PICTURE {
-                return Err("picture is over 4 MB".into());
-            }
-            self.api.post_bytes("/api/clipboard/image", png.get_bytes())?;
-        } else if let Ok(text) = board.get_text() {
-            if text.is_empty() {
-                return Ok(());
-            }
-            self.api.post_json("/api/clipboard", &json!({ "text": text }))?;
-        }
-        self.remote_seen = self.remote_state()?.2;
-        Ok(())
-    }
-
-    fn pull(&mut self) -> Result<()> {
-        let (v, image, signature) = self.remote_state()?;
-        if signature == self.remote_seen {
-            return Ok(());
-        }
-        let board = ClipboardContext::new()?;
-        let files: Vec<&str> = v["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).collect();
-        if !files.is_empty() {
-            // shortcut: files are fetched when copied, not when pasted; big copies cost that time up front.
-            let cache = PathBuf::from(std::env::var("HOME")?).join("Library/Caches/TailRemote");
-            let dir = cache.join(format!("clip-{}", std::time::UNIX_EPOCH.elapsed()?.as_millis()));
-            let _ = std::fs::remove_dir_all(&cache);
-            std::fs::create_dir_all(&dir)?;
-            let progress = |name: &str| self.note(format!("Copying from host: {name}"));
-            let mut got = Vec::new();
-            for f in files {
-                let is_dir = self.api.list(f).is_ok();
-                got.push(self.api.download(f, is_dir, &dir, &progress)?.to_string_lossy().into_owned());
-            }
-            board.set_files(got)?;
-            self.note(String::new());
-        } else if !image.is_empty() {
-            board.set_image(RustImageData::from_bytes(&image)?)?;
-        } else if let Some(text) = v["text"].as_str().filter(|t| !t.is_empty()) {
-            board.set_text(text.to_string())?;
-        }
-        self.remote_seen = signature;
-        self.local_count = change_count();
-        Ok(())
-    }
-}
-
-pub fn clipboard_sync(api: Api, ui: UnboundedSender<Ui>, rx: mpsc::Receiver<Clip>, active: Arc<AtomicBool>) {
-    std::thread::spawn(move || {
-        let mut sync = Sync { api, ui, local_count: -1, remote_seen: String::new() };
-        // The host clipboard at startup counts as seen: never overwrite what is on this Mac.
-        sync.remote_seen = sync.remote_state().map(|s| s.2).unwrap_or_default();
-        loop {
-            let result = match rx.recv_timeout(Duration::from_millis(400)) {
-                Ok(Clip::Push) => sync.push(),
-                Ok(Clip::Pull) => {
-                    std::thread::sleep(Duration::from_millis(250)); // let the host app copy first
-                    sync.pull()
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) if active.load(Ordering::Relaxed) => sync.push(),
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            };
-            if let Err(e) = result {
-                sync.note(format!("Clipboard: {e}"));
-            }
-        }
-    });
 }
 
 #[cfg(test)]

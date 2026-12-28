@@ -150,6 +150,7 @@ set(TR_LINUX_SOURCES
   src/host/tr_host_sessions.c
   src/host/tr_host_transfer.c
   src/host/tr_host_native.c
+  src/host/tr_host_settings.c
   src/host/tr_update.c
   src/capture/tr_capture_hypr.c
   src/capture/tr_capture_displays.c
@@ -621,6 +622,7 @@ if(BUILD_TESTING)
     src/host/tr_host_http.c
     src/host/tr_host_peers.c
     src/host/tr_host_status.c
+    src/host/tr_host_settings.c
     src/mdns/tr_mdns.c
     ${TR_WOL_SOURCES}
     src/util/tr_curl.c

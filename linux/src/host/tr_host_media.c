@@ -201,7 +201,7 @@ static void on_capture_frame(const tr_frame_t *frame, void *userdata) {
 static void on_audio_packet(const uint8_t *opus_data, size_t opus_len,
                             int64_t pts_us, void *userdata) {
     tr_session_t *s = (tr_session_t *)userdata;
-    if (!s || !s->rtc || !opus_data || opus_len == 0) return;
+    if (!s || !s->rtc || !opus_data || opus_len == 0 || tr_host_off(s->host, TR_OFF_SOUND)) return;
     uint32_t rtp_ts = (uint32_t)(((uint64_t)pts_us * 48ULL) / 1000ULL);
     tailrtc_send_audio_packet(s->rtc, opus_data, opus_len, rtp_ts);
 }
@@ -215,7 +215,7 @@ static bool clipboard_event(void *ctx, const uint8_t *frame, size_t len, uint64_
         if (!s || !s->clipboard_ready || !atomic_load(&s->connected) ||
             atomic_load(&s->tearing_down)) continue;
         active = true;
-        if (frame && s->rtc && s->clipboard_revision != revision &&
+        if (frame && s->rtc && !tr_host_off(host, TR_OFF_CLIPBOARD) && s->clipboard_revision != revision &&
             tailrtc_send_datachannel_binary(s->rtc, frame, len) >= 0)
             s->clipboard_revision = revision;
     }
@@ -324,6 +324,15 @@ void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, 
 
     uint8_t op = data[0];
     tr_input_t *in = s->input ? s->input : (s->host ? s->host->input : NULL);
+    if ((op >= 0x01 && op <= 0x0A) || op == 0x0C) {
+        bool off = tr_host_off(s->host, TR_OFF_INPUT);
+        if (off && !s->input_off) {
+            tr_stylus_uinput_close(&s->stylus, in);
+            if (in) tr_input_release_all(in);
+        }
+        s->input_off = off;
+        if (off) return;
+    }
 
     if (op == 0x01 && len == 10 && in) {
         uint32_t seq = read_le32(data + 6);
@@ -430,11 +439,18 @@ void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, 
     }
 
     if (op == 0x22 && len >= 5) {
+        /* A zero part count is "camera closed"; with the camera off every message becomes that. */
+        static const uint8_t camera_closed[5] = {0x22};
+        if (tr_host_off(s->host, TR_OFF_CAMERA)) {
+            data = camera_closed;
+            len = sizeof(camera_closed);
+        }
         tr_host_camera_write(s, data, len);
         return;
     }
 
     if (op == 0x20 && len > 1) {
+        if (tr_host_off(s->host, TR_OFF_MICROPHONE)) return;
         tr_host_mic_write(s, data + 1, len - 1);
         return;
     }

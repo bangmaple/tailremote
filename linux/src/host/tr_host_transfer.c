@@ -140,7 +140,7 @@ void tr_host_handle_clipboard(tr_host_t *host, tailhttp_conn_t *conn, const tail
             const char *s = tr_jv_str(tr_jv_at(jfiles, i), NULL);
             if (s && s[0]) paths[valid++] = s;
         }
-        bool want_paste = tr_jv_bool(tr_jv_get(body, "paste"), false) &&
+        bool want_paste = !tr_host_off(host, TR_OFF_INPUT) && tr_jv_bool(tr_jv_get(body, "paste"), false) &&
                           tr_jv_is_num(tr_jv_get(body, "x")) &&
                           tr_jv_is_num(tr_jv_get(body, "y"));
         char err[256] = {0};

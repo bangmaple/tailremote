@@ -3,7 +3,7 @@
 use std::ffi::c_void;
 use std::ptr;
 
-use crate::media::{CFRef, CFRelease, CFNumberCreate, CMTime, kCFBooleanFalse, kCFBooleanTrue};
+use crate::decoder::{CFRef, CFRelease, CFNumberCreate, CMTime, kCFBooleanFalse, kCFBooleanTrue};
 
 type Output = unsafe extern "C" fn(*mut c_void, *mut c_void, i32, u32, CFRef);
 
@@ -156,7 +156,7 @@ mod tests {
     fn keyframes_carry_their_parameters() {
         let params = [vec![0x67, 1], vec![0x68, 2]];
         let key = annexb(&params, &[0, 0, 0, 2, 0x65, 9]);
-        assert_eq!(crate::media::nals(&key), [&[0x67, 1][..], &[0x68, 2], &[0x65, 9]]);
+        assert_eq!(crate::decoder::nals(&key), [&[0x67, 1][..], &[0x68, 2], &[0x65, 9]]);
         let delta = annexb(&params, &[0, 0, 0, 2, 0x41, 9, 0, 0, 0, 9, 1]); // the second length lies
         assert_eq!(delta, [0, 0, 0, 1, 0x41, 9]);
     }

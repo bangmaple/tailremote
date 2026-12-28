@@ -3,7 +3,6 @@
 use futures::channel::mpsc::UnboundedSender;
 use serde_json::json;
 use std::net::{ToSocketAddrs, UdpSocket};
-use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -16,7 +15,8 @@ use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
 
 use crate::api::{Api, Result};
-use crate::media::{Decoder, Speaker, microphone};
+use crate::decoder::{self, Decoder};
+use crate::media::{Speaker, microphone};
 
 /// Messages for the host.
 pub enum ToNet {
@@ -51,15 +51,16 @@ pub struct Switches {
     pub camera_live: Arc<AtomicBool>,
     pub camera_behind: Arc<AtomicBool>,
     pub screen: Arc<crate::video::Screen>,
-    pub game: Arc<crate::mac::Game>,
+    pub game: Arc<crate::os::Game>,
 }
 
 pub fn start(api: Api, tx: mpsc::Sender<ToNet>, rx: mpsc::Receiver<ToNet>, ui: UnboundedSender<Ui>, switches: Switches) {
     str0m::crypto::from_feature_flags().install_process_default();
     let input_tx = tx.clone();
     std::thread::spawn(move || {
-        microphone(switches.mic.clone(), tx.clone());
-        crate::camera::run(switches.camera.clone(), switches.camera_live.clone(), switches.camera_behind.clone(), api.clone(), tx);
+        microphone(switches.mic.clone(), tx);
+        #[cfg(target_os = "macos")]
+        crate::camera::run(switches.camera.clone(), switches.camera_live.clone(), switches.camera_behind.clone(), api.clone(), input_tx.clone());
         loop {
             let status = |s: String| {
                 eprintln!("{s}");
@@ -84,15 +85,8 @@ pub fn start(api: Api, tx: mpsc::Sender<ToNet>, rx: mpsc::Receiver<ToNet>, ui: U
 
 /// Keyframes arrive as a burst that overflows the default 768 KB buffer while a frame decodes.
 fn enlarge_receive_buffer(socket: &UdpSocket) {
-    unsafe extern "C" {
-        fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, len: u32) -> i32;
-    }
-    const SOL_SOCKET: i32 = 0xffff;
-    const SO_RCVBUF: i32 = 0x1002;
-    let size: i32 = 4 << 20;
-    // SAFETY: the descriptor is open and `size` outlives the call.
-    if unsafe { setsockopt(socket.as_raw_fd(), SOL_SOCKET, SO_RCVBUF, &size, 4) } != 0 {
-        eprintln!("receive buffer: {}", std::io::Error::last_os_error());
+    if let Err(e) = socket2::SockRef::from(socket).set_recv_buffer_size(4 << 20) {
+        eprintln!("receive buffer: {e}");
     }
 }
 
@@ -142,6 +136,14 @@ fn decode_video(frames_in: mpsc::Receiver<(Vec<u8>, bool)>, screen: Arc<crate::v
     }
 }
 
+/// Only our Linux host knows a whole key stroke (0x0C); other hosts get key down, then key up.
+fn for_host(message: Vec<u8>, linux: bool) -> Vec<Vec<u8>> {
+    if linux || message.first() != Some(&0x0C) {
+        return vec![message];
+    }
+    [0x05, 0x06].map(|op| [&[op], &message[1..]].concat()).into()
+}
+
 fn send(rtc: &mut Rtc, id: ChannelId, binary: bool, data: &[u8]) {
     if let Some(mut c) = rtc.channel(id) {
         match c.write(binary, data) {
@@ -152,8 +154,21 @@ fn send(rtc: &mut Rtc, id: ChannelId, binary: bool, data: &[u8]) {
     }
 }
 
+/// The same for every run on one computer, so a new session replaces that computer's old one.
+fn client_id() -> String {
+    let name = if cfg!(target_os = "macos") {
+        return "gpui-mac".into();
+    } else if cfg!(windows) {
+        std::env::var("COMPUTERNAME").unwrap_or_default()
+    } else {
+        std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default()
+    };
+    format!("gpui-{}-{:.24}", std::env::consts::OS, name.trim())
+}
+
 fn session(api: &Api, input_tx: &mpsc::Sender<ToNet>, rx: &mpsc::Receiver<ToNet>, ui: &UnboundedSender<Ui>, switches: &Switches) -> Result<()> {
     let info = api.get_json("/api/status")?;
+    let linux = info["platform"] == "linux";
     let display = info["displays"]
         .as_array()
         .and_then(|d| d.iter().find(|d| d["primary"].as_bool() == Some(true)).or(d.first()))
@@ -171,7 +186,7 @@ fn session(api: &Api, input_tx: &mpsc::Sender<ToNet>, rx: &mpsc::Receiver<ToNet>
     let local = socket.local_addr()?;
     enlarge_receive_buffer(&socket);
 
-    let mut rtc = RtcConfig::new().clear_codecs().enable_h265(true).enable_opus(true, false).build(Instant::now());
+    let mut rtc = decoder::offer(RtcConfig::new().clear_codecs().enable_opus(true, false)).build(Instant::now());
     rtc.add_local_candidate(Candidate::host(local, "udp")?);
     let mut changes = rtc.sdp_api();
     changes.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
@@ -198,7 +213,7 @@ fn session(api: &Api, input_tx: &mpsc::Sender<ToNet>, rx: &mpsc::Receiver<ToNet>
         &json!({
             "sdp": offer.to_sdp_string(), "displayID": display, "fps": 60, "maxBitrateMbps": 50, "minBitrateMbps": 20,
             "audio": true, "redirectAudio": true, "showCursor": false, "switchDirection": false,
-            "clientId": "gpui-mac", "codec": "H265",
+            "clientId": client_id(), "codec": decoder::CODEC,
         }),
     )?;
     let sdp = answer["sdp"].as_str().ok_or_else(|| answer["error"].to_string())?;
@@ -231,7 +246,11 @@ fn session(api: &Api, input_tx: &mpsc::Sender<ToNet>, rx: &mpsc::Receiver<ToNet>
         }
         while let Ok(msg) = rx.try_recv() {
             match msg {
-                ToNet::Input(d) => send(&mut rtc, input, true, &d),
+                ToNet::Input(d) => {
+                    for part in for_host(d, linux) {
+                        send(&mut rtc, input, true, &part);
+                    }
+                }
                 ToNet::Mouse(d) => send(&mut rtc, mouse, true, &d),
                 ToNet::Media(d) => send(&mut rtc, media, true, &d),
                 ToNet::Camera(d) => send(&mut rtc, camera, true, &d),
@@ -258,7 +277,7 @@ fn session(api: &Api, input_tx: &mpsc::Sender<ToNet>, rx: &mpsc::Receiver<ToNet>
                         }
                     }
                     Event::ChannelData(d) if d.binary => {
-                        if let [0x13, x0, x1, y0, y1, visible] = d.data[..] {
+                        if let [0x23, x0, x1, y0, y1, visible] = d.data[..] {
                             if told {
                                 let at = (u16::from_le_bytes([x0, x1]), u16::from_le_bytes([y0, y1]));
                                 switches.screen.pointer((visible != 0).then_some(at));
@@ -306,10 +325,24 @@ fn session(api: &Api, input_tx: &mpsc::Sender<ToNet>, rx: &mpsc::Receiver<ToNet>
                     rtc.handle_input(Input::Receive(Instant::now(), receive))?;
                 }
             }
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+            // Windows reports a refused earlier packet as a reset of this socket.
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::ConnectionReset) => {
                 rtc.handle_input(Input::Timeout(Instant::now()))?;
             }
             Err(e) => return Err(e.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::for_host;
+
+    #[test]
+    fn strokes() {
+        let stroke = b"\x0c\x02\x00\x04KeyC".to_vec();
+        assert_eq!(for_host(stroke.clone(), true), [stroke.clone()]);
+        assert_eq!(for_host(stroke, false), [b"\x05\x02\x00\x04KeyC".to_vec(), b"\x06\x02\x00\x04KeyC".to_vec()]);
+        assert_eq!(for_host(vec![0x07, 0, 0], false), [vec![0x07, 0, 0]]);
     }
 }

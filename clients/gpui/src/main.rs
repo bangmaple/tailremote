@@ -1,10 +1,23 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod api;
+#[cfg(target_os = "macos")]
 mod camera;
+mod clipboard;
+#[cfg_attr(target_os = "macos", path = "decoder_mac.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "decoder_pc.rs")]
+mod decoder;
+#[cfg(target_os = "macos")]
 mod h264;
-mod video;
-mod mac;
 mod media;
 mod net;
+/// Keyboard, pointer and clipboard details of this operating system.
+#[cfg_attr(target_os = "macos", path = "mac.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "pc.rs")]
+mod os;
+#[cfg_attr(target_os = "macos", path = "video_mac.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "video_pc.rs")]
+mod video;
 
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
@@ -16,8 +29,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use api::{Api, Entry};
-use mac::{Clip, Held};
+use clipboard::Clip;
 use net::{Switches, ToNet, Ui};
+use os::Held;
 
 const DEFAULT_HOST: &str = match option_env!("TAILREMOTE_HOST") {
     Some(host) => host,
@@ -42,7 +56,7 @@ struct Pane {
 }
 
 fn local_list(path: &str) -> api::Result<(String, Vec<Entry>)> {
-    let path = std::fs::canonicalize(path)?;
+    let path = std::path::absolute(path)?;
     let mut entries: Vec<Entry> = std::fs::read_dir(&path)?
         .flatten()
         .filter_map(|e| {
@@ -54,7 +68,15 @@ fn local_list(path: &str) -> api::Result<(String, Vec<Entry>)> {
     Ok((path.to_string_lossy().into_owned(), entries))
 }
 
-/// What the file window shows; index 0 is this Mac, 1 the host.
+/// The path of `name` inside `folder`: this computer's way on side 0, the host's on side 1.
+fn child(side: usize, folder: &str, name: &str) -> String {
+    if side == 0 {
+        return PathBuf::from(folder).join(name).to_string_lossy().into_owned();
+    }
+    format!("{}/{name}", folder.trim_end_matches('/'))
+}
+
+/// What the file window shows; index 0 is this computer, 1 the host.
 struct Files {
     panes: [Pane; 2],
 }
@@ -66,7 +88,7 @@ struct View {
     clip: mpsc::Sender<Clip>,
     switches: Switches,
     held: Arc<Held>,
-    game: Arc<mac::Game>,
+    game: Arc<os::Game>,
     /// Game mode as the last notification announced it, and that notification until it expires.
     seen: [bool; 3],
     banner: Option<(&'static str, &'static str, Task<()>)>,
@@ -75,7 +97,15 @@ struct View {
     active: Arc<AtomicBool>,
     /// Size of the host's picture, and the view under this window that shows it.
     picture: Option<(usize, usize)>,
+    #[cfg(target_os = "macos")]
     backdrop: Option<objc2::rc::Retained<objc2_app_kit::NSView>>,
+    #[cfg(not(target_os = "macos"))]
+    keys: os::Keyboard,
+    #[cfg(not(target_os = "macos"))]
+    focus: FocusHandle,
+    /// The picture on screen; its texture is freed when the next one replaces it.
+    #[cfg(not(target_os = "macos"))]
+    shown: Option<Arc<RenderImage>>,
     status: String,
     cursor: CursorStyle,
     files: Option<Files>,
@@ -99,6 +129,7 @@ impl View {
         let active = Arc::new(AtomicBool::new(true));
 
         net::start(api.clone(), tx.clone(), rx, ui.clone(), switches.clone());
+        #[cfg(target_os = "macos")]
         let backdrop = objc2::MainThreadMarker::new().and_then(|mtm| {
             let handle = raw_window_handle::HasWindowHandle::window_handle(window).ok()?;
             let raw_window_handle::RawWindowHandle::AppKit(appkit) = handle.as_raw() else { return None };
@@ -106,8 +137,13 @@ impl View {
             let view: &objc2_app_kit::NSView = unsafe { appkit.ns_view.cast().as_ref() };
             switches.screen.attach(view, mtm)
         });
-        mac::capture_keyboard(tx.clone(), ui.clone(), clip.clone(), local_keys.clone(), held.clone(), game.clone());
-        mac::clipboard_sync(api.clone(), ui.clone(), clip_rx, active.clone());
+        #[cfg(not(target_os = "macos"))]
+        let (keys, focus) = (os::Keyboard::new(tx.clone(), ui.clone(), clip.clone()), cx.focus_handle());
+        #[cfg(not(target_os = "macos"))]
+        window.focus(&focus, cx);
+        #[cfg(target_os = "macos")]
+        os::capture_keyboard(tx.clone(), ui.clone(), clip.clone(), local_keys.clone(), held.clone(), game.clone());
+        clipboard::clipboard_sync(api.clone(), ui.clone(), clip_rx, active.clone());
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -122,9 +158,11 @@ impl View {
         cx.observe_window_activation(window, |this, window, cx| {
             let on = window.is_window_active();
             this.active.store(on, Ordering::Relaxed);
-            mac::raw_keyboard(on);
+            os::raw_keyboard(on);
             if !on {
                 this.held.release(&this.tx);
+                #[cfg(not(target_os = "macos"))]
+                this.keys.release();
                 this.game.sync(false, &this.tx);
                 cx.notify();
             }
@@ -153,7 +191,14 @@ impl View {
             seen: [false, true, false],
             banner: None,
             picture: None,
+            #[cfg(target_os = "macos")]
             backdrop,
+            #[cfg(not(target_os = "macos"))]
+            keys,
+            #[cfg(not(target_os = "macos"))]
+            focus,
+            #[cfg(not(target_os = "macos"))]
+            shown: None,
             status: "Connecting…".into(),
             cursor: CursorStyle::Arrow,
             files: None,
@@ -211,12 +256,12 @@ impl View {
 
     /// The Files panel needs the pointer, so game mode waits while it is open.
     fn sync_game(&self) {
-        self.game.sync(self.files.is_none() && mac::in_front(), &self.tx);
+        self.game.sync(self.files.is_none() && os::in_front(), &self.tx);
     }
 
     fn toggle_files(&mut self) {
         if self.files.take().is_none() {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+            let home = std::env::home_dir().map_or("/".into(), |h| h.to_string_lossy().into_owned());
             let empty = || Pane { path: String::new(), entries: Vec::new(), picked: BTreeSet::new() };
             self.files = Some(Files { panes: [empty(), empty()] });
             self.open(0, home);
@@ -246,7 +291,7 @@ impl View {
             .picked
             .iter()
             .filter_map(|&i| source.entries.get(i))
-            .map(|e| (format!("{}/{}", source.path.trim_end_matches('/'), e.name), e.dir))
+            .map(|e| (child(from, &source.path, &e.name), e.dir))
             .collect();
         if picked.is_empty() {
             return;
@@ -286,7 +331,7 @@ impl View {
         let area = (f32::from(size.width), f32::from(size.height) - top);
         let (x, y) = to_video((f32::from(position.x), f32::from(position.y)), top, area, video);
         self.seq = self.seq.wrapping_add(1).max(1);
-        let mut msg = vec![op, mac::wire_mods(m.shift, m.control, m.alt, m.platform)];
+        let mut msg = vec![op, os::wire_mods(m.shift, m.control, m.alt, m.platform)];
         msg.extend(button);
         msg.extend_from_slice(&x.to_le_bytes());
         msg.extend_from_slice(&y.to_le_bytes());
@@ -296,7 +341,7 @@ impl View {
 
     fn button(&mut self, op: u8, mut b: MouseButton, position: Point<Pixels>, mut m: Modifiers, window: &Window) {
         // GPUI turns Ctrl+left click into a right click; the Linux host needs the Ctrl+click itself.
-        if b == MouseButton::Right && mac::left_button_event() {
+        if b == MouseButton::Right && os::left_button_event() {
             (b, m.control) = (MouseButton::Left, true);
         }
         let number = match b {
@@ -351,20 +396,23 @@ impl View {
             .px_2()
             .bg(rgb(0x202226))
             .child(div().flex_1().overflow_hidden().child(self.status.clone()))
-            .child(button("files", "Files ⌃⌥F").on_click(cx.listener(|this, _, _, cx| {
+            .child(button("files", format!("Files {}F", os::CHORD)).on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_files();
                 cx.notify();
             })))
-            .child(button("game", if self.game.on() { "Game on ⌃⌥G" } else { "Game ⌃⌥G" }).on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_game();
-                cx.notify();
-            })))
+            // Locking the pointer and reading the camera are written for macOS only.
+            .when(cfg!(target_os = "macos"), |bar| {
+                bar.child(button("game", if self.game.on() { "Game on ⌃⌥G" } else { "Game ⌃⌥G" }).on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_game();
+                    cx.notify();
+                })))
+                .child(button("camera", if self.switches.camera_live.load(Ordering::Relaxed) { "Camera live ⌃⌥C" } else if self.switches.camera.load(Ordering::Relaxed) { "Camera ready ⌃⌥C" } else { "Camera off ⌃⌥C" }).on_click(cx.listener(|this, _, _, cx| {
+                    this.switches.camera.fetch_xor(true, Ordering::Relaxed);
+                    cx.notify();
+                })))
+            })
             .child(button("mic", if mic { "Mic on" } else { "Mic off" }).on_click(cx.listener(|this, _, _, cx| {
                 this.switches.mic.fetch_xor(true, Ordering::Relaxed);
-                cx.notify();
-            })))
-            .child(button("camera", if self.switches.camera_live.load(Ordering::Relaxed) { "Camera live ⌃⌥C" } else if self.switches.camera.load(Ordering::Relaxed) { "Camera ready ⌃⌥C" } else { "Camera off ⌃⌥C" }).on_click(cx.listener(|this, _, _, cx| {
-                this.switches.camera.fetch_xor(true, Ordering::Relaxed);
                 cx.notify();
             })))
             .child(button("sound", if muted { "Sound off" } else { "Sound on" }).on_click(cx.listener(|this, _, _, cx| {
@@ -374,17 +422,21 @@ impl View {
             .child(button("again", "Reconnect").on_click(cx.listener(|this, _, _, _| {
                 let _ = this.tx.send(ToNet::Reconnect);
             })))
-            .child(button("full", "Full screen ⌃⌥↩").on_click(|_, window, _| window.toggle_fullscreen()))
+            .child(button("full", format!("Full screen {}↩", os::CHORD)).on_click(|_, window, _| window.toggle_fullscreen()))
     }
 
     fn pane(&self, side: usize, cx: &mut Context<Self>) -> Div {
         let pane = &self.files.as_ref().unwrap().panes[side];
         let (up, refresh, send, title) = if side == 0 {
-            ("up0", "re0", "send0", "This Mac")
+            ("up0", "re0", "send0", os::HERE)
         } else {
             ("up1", "re1", "send1", "Host")
         };
-        let parent = PathBuf::from(&pane.path).parent().map(|p| p.to_string_lossy().into_owned());
+        let parent = if side == 0 {
+            PathBuf::from(&pane.path).parent().map(|p| p.to_string_lossy().into_owned())
+        } else {
+            pane.path.rsplit_once('/').map(|(up, _)| if up.is_empty() { "/".into() } else { up.to_string() })
+        };
         let path = pane.path.clone();
         div()
             .flex_1()
@@ -435,7 +487,7 @@ impl View {
                                         let Some(pane) = this.files.as_mut().map(|f| &mut f.panes[side]) else { return };
                                         let Some(e) = pane.entries.get(i) else { return };
                                         if ev.click_count() > 1 && e.dir {
-                                            let next = format!("{}/{}", pane.path.trim_end_matches('/'), e.name);
+                                            let next = child(side, &pane.path, &e.name);
                                             this.open(side, next);
                                         } else if !pane.picked.remove(&i) {
                                             pane.picked.insert(i);
@@ -454,7 +506,7 @@ impl View {
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The activation observer does not run for the window's first focus.
-        mac::raw_keyboard(window.is_window_active());
+        os::raw_keyboard(window.is_window_active());
         let full = window.is_fullscreen();
         let mut video = div()
             .id("video")
@@ -496,6 +548,18 @@ impl Render for View {
                     this.button(0x03, e.button, e.position, e.modifiers, window)
                 }));
         }
+        #[cfg(not(target_os = "macos"))]
+        {
+            if let Some(next) = self.switches.screen.latest() {
+                if let Some(old) = self.shown.replace(next) {
+                    let _ = window.drop_image(old);
+                }
+            }
+            video = video
+                .bg(rgb(0x000000))
+                .children(self.shown.clone().map(|picture| img(picture).size_full().object_fit(ObjectFit::Contain)));
+        }
+        #[cfg(target_os = "macos")]
         if let (Some(view), Some(mtm)) = (&self.backdrop, objc2::MainThreadMarker::new()) {
             // The picture's view fills the window below the toolbar.
             let parent = unsafe { view.superview() };
@@ -509,6 +573,20 @@ impl Render for View {
         }
 
         let mut root = div().size_full().flex().flex_col().relative().text_color(rgb(0xe8e8e8)).text_size(px(13.));
+        #[cfg(not(target_os = "macos"))]
+        if self.files.is_none() {
+            root = root
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                    this.keys.down(e);
+                    cx.stop_propagation();
+                }))
+                .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, _, _| this.keys.modifiers(e)));
+        } else {
+            root = root.track_focus(&self.focus).on_key_down(cx.listener(|this, e: &KeyDownEvent, _, _| {
+                this.keys.shortcut(e);
+            }));
+        }
         if self.files.is_some() {
             return root
                 .bg(rgb(0x17181b))
@@ -575,11 +653,15 @@ impl Render for View {
 }
 
 fn main() {
+    #[cfg(windows)]
+    os::precise_timers();
     gpui_platform::application().run(|cx: &mut App| {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
-            // The picture shows through from the view underneath.
+            // On the Mac the picture shows through from the view underneath.
+            #[cfg(target_os = "macos")]
             window_background: WindowBackgroundAppearance::Transparent,
+            titlebar: Some(TitlebarOptions { title: Some("TailRemote".into()), ..Default::default() }),
             window_bounds: Some(WindowBounds::Fullscreen(Bounds::centered(None, size(px(1280.), px(800.)), cx))),
             ..Default::default()
         };

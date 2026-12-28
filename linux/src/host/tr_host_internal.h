@@ -15,6 +15,7 @@
 #include "tr_input.h"
 #include "input/tr_stylus_uinput.h"
 #include "tr_json.h"
+#include "tr_settings.h"
 #include "tr_omarchy.h"
 #include "tr_tailscale.h"
 #include "mdns/tr_mdns.h"
@@ -101,6 +102,7 @@ typedef struct tr_session {
     atomic_bool pacer_active;
     atomic_bool tearing_down;
     atomic_bool capture_dmabuf;
+    bool input_off; /* held keys were released when the input switch went off */
     atomic_bool report_cursor; /* the client draws the pointer and wants its position */
     atomic_bool codec_mismatch;
     atomic_uint_least32_t pending_bitrate_bps;
@@ -183,7 +185,26 @@ struct tr_host {
     pthread_cond_t reaper_cv;
     bool reaper_stop;
     atomic_bool update_stop;
+    /* Server settings; atomics, because every input event reads them. */
+    atomic_uint server_off;
+    atomic_int server_max_fps;
+    atomic_int server_max_mbps;
 };
+
+static inline bool tr_host_off(tr_host_t *host, unsigned bit) {
+    return host && (atomic_load(&host->server_off) & bit) != 0;
+}
+
+static inline void tr_host_cap_stream(tr_host_t *host, int *fps, uint32_t *bps) {
+    int max_fps = atomic_load(&host->server_max_fps);
+    uint32_t max_bps = (uint32_t)atomic_load(&host->server_max_mbps) * 1000000u;
+    if (fps && max_fps && *fps > max_fps) *fps = max_fps;
+    if (bps && max_bps && *bps > max_bps) *bps = max_bps;
+}
+
+/* tr_host_settings.c */
+void tr_host_server_settings_set(tr_host_t *host, const tr_server_settings_t *s);
+void tr_host_handle_settings(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
 
 /* tr_host.c */
 uint64_t tr_host_now_ms(void);
@@ -236,7 +257,7 @@ void tr_host_speakers_redirect(tr_session_t *s);
 void tr_host_mic_write(tr_session_t *s, const uint8_t *pcm, size_t len);
 void tr_host_camera_write(tr_session_t *s, const uint8_t *msg, size_t len);
 void tr_host_devices_release(tr_session_t *s);
-void tr_host_handle_camera(tailhttp_conn_t *conn, const tailhttp_req_t *req);
+void tr_host_handle_camera(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
 void tr_host_handle_file_list(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
 void tr_host_handle_file_get(tailhttp_conn_t *conn, const tailhttp_req_t *req);
 void tr_host_clipboard_files(tr_jb_t *jb);

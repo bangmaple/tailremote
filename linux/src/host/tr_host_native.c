@@ -360,12 +360,12 @@ static bool camera_open(tr_session_t *s, unsigned width, unsigned height) {
     return true;
 }
 
-void tr_host_handle_camera(tailhttp_conn_t *conn, const tailhttp_req_t *req) {
+void tr_host_handle_camera(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
     if (!tailhttp_header(req, "X-TailRemote")) {
         tailhttp_send_error(conn, 403, "Native client only.", NULL, false);
         return;
     }
-    const char *json = camera_in_use() ? "{\"wanted\":true}" : "{\"wanted\":false}";
+    const char *json = !tr_host_off(host, TR_OFF_CAMERA) && camera_in_use() ? "{\"wanted\":true}" : "{\"wanted\":false}";
     tailhttp_send_json(conn, 200, json, strlen(json), NULL);
 }
 

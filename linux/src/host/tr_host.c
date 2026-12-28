@@ -464,6 +464,9 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
         }
     }
 
+    tr_server_settings_t server;
+    tr_settings_load_server(&server);
+    tr_host_server_settings_set(host, &server);
     pthread_mutex_init(&host->mu, NULL);
     pthread_mutex_init(&host->direct_ctrl_mu, NULL);
     pthread_mutex_init(&host->vdisp_mu, NULL);

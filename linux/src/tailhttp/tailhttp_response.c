@@ -353,7 +353,7 @@ static int send_file_fallback(tailhttp_conn_t *conn, int fd, off_t offset,
 int tailhttp_send_file(tailhttp_conn_t *conn, const char *filepath, const char *content_type,
                       const char *extra_headers) {
     if (!conn || !filepath || conn->response_sent || conn->send_failed) return -1;
-    int fd = open(filepath, O_RDONLY);
+    int fd = open(filepath, O_RDONLY | O_NONBLOCK | O_CLOEXEC); /* a FIFO must not block here */
     if (fd < 0) return -1;
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
@@ -473,7 +473,9 @@ int tailhttp_serve_static(tailhttp_conn_t *conn, const char *web_dir, const char
     }
 
     const char *mime = tailhttp_mime_for_path(resolved);
-    const char *extra = "Cache-Control: no-cache\r\n";
+    const char *extra = strncmp(mime, "text/html", 9) == 0
+        ? "Cache-Control: no-cache\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\n"
+        : "Cache-Control: no-cache\r\n";
     if (tailhttp_send_file(conn, resolved, mime, extra) != 0) {
         if (!conn->response_sent) {
             return tailhttp_send_error(conn, 404, "Not found", NULL, false);

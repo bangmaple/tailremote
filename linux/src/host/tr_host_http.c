@@ -515,6 +515,22 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
     }
 
     /* API Routes */
+    if (strcmp(req->path, "/api/settings") == 0 &&
+        (strcmp(req->method, "GET") == 0 || strcmp(req->method, "POST") == 0)) {
+        if (is_direct_req) {
+            tailhttp_send_error(conn, 403, "Tailnet access required.", NULL, false);
+            return;
+        }
+        tr_host_handle_settings(host, conn, req);
+        return;
+    }
+
+    if ((strncmp(req->path, "/api/files/", 11) == 0 && tr_host_off(host, TR_OFF_FILES)) ||
+        (strncmp(req->path, "/api/clipboard", 14) == 0 && tr_host_off(host, TR_OFF_CLIPBOARD))) {
+        tailhttp_send_error(conn, 403, "Turned off in the host's settings.", NULL, false);
+        return;
+    }
+
     if (strcmp(req->method, "GET") == 0 && strcmp(req->path, "/api/device") == 0) {
         tr_host_handle_device(host, conn, req, is_direct_req);
         return;
@@ -594,7 +610,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
     }
 
     if (strcmp(req->method, "GET") == 0 && strcmp(req->path, "/api/camera") == 0) {
-        tr_host_handle_camera(conn, req);
+        tr_host_handle_camera(host, conn, req);
         return;
     }
 
@@ -631,6 +647,17 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
             ? "Cache-Control: no-store\r\n" TR_CLEAR_AUTH_COOKIE_HDR
             : NULL;
         tr_host_handle_index_html(host, conn, req, is_direct_req, allow_inline, extra);
+        return;
+    }
+
+    if (strcmp(req->path, "/settings") == 0 || strcmp(req->path, "/settings/") == 0) {
+        char page[PATH_MAX];
+        snprintf(page, sizeof(page), "%s/settings/index.html", host->web_dir);
+        if (tailhttp_send_file(conn, page, "text/html; charset=utf-8",
+                               "Cache-Control: no-cache\r\nX-Frame-Options: DENY\r\n"
+                               "Content-Security-Policy: frame-ancestors 'none'\r\n") != 0) {
+            tailhttp_send_error(conn, 404, "Not found", NULL, false);
+        }
         return;
     }
 

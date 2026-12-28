@@ -11,6 +11,8 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 #[derive(Clone)]
 pub struct Api {
     pub base: String,
+    /// The token for a host in Direct Network mode, under the names Linux and Windows hosts use; otherwise empty.
+    cookie: String,
     agent: ureq::Agent,
 }
 
@@ -45,11 +47,25 @@ pub fn unique(dir: &Path, name: &str) -> PathBuf {
 
 /// A name from the host is one path component, never "..", "/" or empty.
 pub fn safe_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0']) && (cfg!(not(windows)) || windows_name(name))
+}
+
+/// Windows also reads "\\" and ":" as path syntax, and opens a device for names like "con.txt".
+fn windows_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let port = stem.strip_prefix("COM").or(stem.strip_prefix("LPT")).is_some_and(|n| n.chars().count() == 1);
+    !name.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
+        && !name.ends_with(['.', ' '])
+        && !name.chars().any(|c| c.is_control())
+        && !port
+        && !["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
 }
 
 impl Api {
+    /// `base` is the host's address, with `/?token=...` behind it when the host runs in Direct Network mode.
     pub fn new(base: &str) -> Self {
+        let (base, token) = base.split_once("/?token=").unwrap_or((base, ""));
+        let cookie = if token.is_empty() { String::new() } else { format!("tr_auth={token}; tr_direct={token}") };
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::NativeTls)
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -58,11 +74,11 @@ impl Api {
             .tls_config(tls)
             .timeout_connect(Some(Duration::from_secs(8)))
             .build();
-        Api { base: base.trim_end_matches('/').into(), agent: config.into() }
+        Api { base: base.trim_end_matches('/').into(), cookie, agent: config.into() }
     }
 
     pub fn get(&self, path: &str) -> Result<impl Read + use<>> {
-        let res = self.agent.get(format!("{}{path}", self.base)).header("X-TailRemote", "1").call()?;
+        let res = self.agent.get(format!("{}{path}", self.base)).header("X-TailRemote", "1").header("Cookie", &self.cookie).call()?;
         Ok(res.into_body().into_reader())
     }
 
@@ -81,7 +97,8 @@ impl Api {
             .agent
             .post(format!("{}{path}", self.base))
             .header("Origin", &self.base)
-            .header("X-TailRemote", "1");
+            .header("X-TailRemote", "1")
+            .header("Cookie", &self.cookie);
         for (k, v) in headers {
             req = req.header(*k, v);
         }
@@ -122,6 +139,10 @@ impl Api {
         if !safe_name(name) {
             return Err("unsafe file name".into());
         }
+        // The host lists links to folders as folders, so a link to a parent would never end.
+        if remote.split('/').count() > 64 {
+            return Err("folders are nested too deeply".into());
+        }
         let target = unique(local_dir, name);
         progress(name);
         if dir {
@@ -131,8 +152,8 @@ impl Api {
             }
         } else {
             let mut body = self.get(&format!("/api/files/get?path={}", encode(remote)))?;
-            let done = File::create_new(&target).and_then(|mut f| io::copy(&mut body, &mut f));
-            if let Err(e) = done {
+            let mut file = File::create_new(&target)?;
+            if let Err(e) = io::copy(&mut body, &mut file) {
                 let _ = std::fs::remove_file(&target); // no half files
                 return Err(e.into());
             }
@@ -192,6 +213,10 @@ mod tests {
     fn names() {
         assert_eq!(encode("a b/é"), "a%20b%2F%C3%A9");
         assert!(safe_name("x.txt") && !safe_name("..") && !safe_name("a/b") && !safe_name(""));
+        for bad in ["..\\x", "C:x", "nul", "Com1.txt", "con .txt", "a.", "a "] {
+            assert!(!windows_name(bad), "{bad}");
+        }
+        assert!(windows_name("console.txt") && windows_name("é (1).tar.gz"));
         let dir = std::env::temp_dir().join(format!("tr-unique-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "1").unwrap();

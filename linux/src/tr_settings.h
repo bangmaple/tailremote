@@ -43,6 +43,30 @@ bool tr_settings_save_direct(const tr_direct_settings_t *cfg);
 bool tr_settings_load_share_tab_is_direct(void);
 bool tr_settings_save_share_tab_is_direct(bool is_direct);
 
+/* What the host allows its viewers. All zero is the default: nothing is off and nothing is limited. */
+enum {
+    TR_OFF_SOUND = 1u << 0,
+    TR_OFF_INPUT = 1u << 1,
+    TR_OFF_MICROPHONE = 1u << 2,
+    TR_OFF_CAMERA = 1u << 3,
+    TR_OFF_CLIPBOARD = 1u << 4,
+    TR_OFF_FILES = 1u << 5,
+};
+#define TR_SERVER_SWITCH_COUNT 6
+extern const char *const tr_server_switch_names[TR_SERVER_SWITCH_COUNT]; /* index = bit number */
+
+typedef struct {
+    int max_fps;          /* 30, 60, 90, 120; 0 = no limit */
+    int max_bitrate_mbps; /* 1..50; 0 = no limit */
+    unsigned off;         /* TR_OFF_* */
+} tr_server_settings_t;
+
+/* Applies the known keys of `obj` to `out`. False, with `out` unchanged, when a value is not valid. */
+bool tr_settings_apply_server(const tr_jv_t *obj, tr_server_settings_t *out);
+void tr_settings_write_server(tr_jb_t *jb, const tr_server_settings_t *s);
+void tr_settings_load_server(tr_server_settings_t *out);
+bool tr_settings_save_server(const tr_server_settings_t *s);
+
 bool tr_settings_is_valid_device_id(const char *s);
 bool tr_settings_load_or_create_device_id(char *out, size_t cap);
 

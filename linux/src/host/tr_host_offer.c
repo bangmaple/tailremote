@@ -138,9 +138,11 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         tailhttp_send_error(conn, 400, "Invalid maxBitrateMbps", NULL, false);
         return;
     }
+    tr_host_cap_stream(host, &fps, &max_bps);
     bool want_hdr = tr_jv_bool(tr_jv_get(body, "hdr"), false);
     bool want_audio = tr_jv_bool(tr_jv_get(body, "audio"), false);
-    bool redirect_audio = tr_jv_bool(tr_jv_get(body, "redirectAudio"), false);
+    bool redirect_audio = tr_jv_bool(tr_jv_get(body, "redirectAudio"), false) &&
+                          !tr_host_off(host, TR_OFF_SOUND);
     bool show_cursor = tr_jv_bool(tr_jv_get(body, "showCursor"), false);
     bool switch_direction = tr_jv_bool(tr_jv_get(body, "switchDirection"), false);
     char client_id[65] = {0};

@@ -56,6 +56,9 @@ int tr_capture_list_displays_cached(tr_display_t *out, int max_out) { (void)out;
 tr_capture_backend_t tr_capture_detect_backend(void) { return TR_CAPTURE_BACKEND_NONE; }
 bool tr_capture_display_hdr(const tr_display_t *display) { (void)display; return false; }
 bool tr_stylus_uinput_available(void) { return false; }
+void tr_stylus_uinput_close(tr_stylus_uinput_t *st, tr_input_t *in) { (void)st; (void)in; }
+static int g_input_releases;
+void tr_input_release_all(tr_input_t *in) { (void)in; g_input_releases++; }
 bool tr_encoder_supports_hdr10(void) { return false; }
 bool tr_encoder_supports_hevc(void) { return false; }
 bool tr_capture_supports_virtual_display(void) { return false; }
@@ -318,6 +321,62 @@ int main(void) {
 
     char req[1024];
 
+    /* Server settings: local callers read and change them, bad values change nothing, Direct Network may not. */
+    {
+        const char *const bodies[] = { "{\"files\":false,\"maxFps\":60}", "{\"files\":true,\"maxFps\":61}" };
+        for (int i = 0; i < 2; ++i) {
+            snprintf(req, sizeof(req),
+                     "POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nOrigin: http://127.0.0.1:%u\r\n"
+                     "%s: %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                     (unsigned)main_port, (unsigned)main_port, TR_LOCAL_KEY_HEADER, host->local_key,
+                     strlen(bodies[i]), bodies[i]);
+            assert(send_http(main_port, req).status == (i == 0 ? 200 : 400));
+        }
+        tr_server_settings_t saved;
+        tr_settings_load_server(&saved);
+        assert(saved.off == TR_OFF_FILES && saved.max_fps == 60 && saved.max_bitrate_mbps == 0);
+        int fps = 120;
+        uint32_t bps = 50000000u;
+        tr_host_cap_stream(host, &fps, &bps);
+        assert(fps == 60 && bps == 50000000u);
+        snprintf(req, sizeof(req),
+                 "GET /api/files/list?path= HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n%s: %s\r\nConnection: close\r\n\r\n",
+                 (unsigned)main_port, TR_LOCAL_KEY_HEADER, host->local_key);
+        assert(send_http(main_port, req).status == 403);
+        snprintf(req, sizeof(req),
+                 "GET /api/settings HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nCookie: tr_auth=%s\r\nConnection: close\r\n\r\n",
+                 (unsigned)direct_port, host->direct_token);
+        assert(send_http(direct_port, req).status == 403);
+        /* Turning input off lets go of what connected viewers hold, once. */
+        static tr_session_t viewer;
+        viewer.input = (tr_input_t *)&viewer;
+        tr_session_t *slot = host->sessions[0];
+        host->sessions[0] = &viewer;
+        g_input_releases = 0;
+        for (int i = 0; i < 2; i++) {
+            const char *off = "{\"input\":false}";
+            snprintf(req, sizeof(req),
+                     "POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nOrigin: http://127.0.0.1:%u\r\n"
+                     TR_LOCAL_KEY_HEADER ": %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                     (unsigned)main_port, (unsigned)main_port, host->local_key, strlen(off), off);
+            assert(send_http(main_port, req).status == 200);
+        }
+        assert(g_input_releases == 1);
+        host->sessions[0] = slot;
+
+        /* A damaged file turns everything off; a missing one is a fresh install. */
+        char settings_path[4096];
+        assert(tr_settings_path(settings_path, sizeof(settings_path)));
+        FILE *damaged = fopen(settings_path, "w");
+        assert(damaged && fputs("{\"server\":", damaged) >= 0 && fclose(damaged) == 0);
+        tr_settings_load_server(&saved);
+        assert(saved.off == (1u << TR_SERVER_SWITCH_COUNT) - 1u);
+        assert(unlink(settings_path) == 0);
+        tr_settings_load_server(&saved);
+        assert(saved.off == 0);
+        tr_host_server_settings_set(host, &(tr_server_settings_t){0});
+    }
+
     /* 1. Local panel request -> 200 */
     snprintf(req, sizeof(req),
              "GET /api/peers HTTP/1.1\r\n"
@@ -569,6 +628,6 @@ int main(void) {
 }
 
 void tr_host_handle_file_list(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) { (void)host; (void)conn; (void)req; }
-void tr_host_handle_camera(tailhttp_conn_t *conn, const tailhttp_req_t *req) { (void)conn; (void)req; }
+void tr_host_handle_camera(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) { (void)host; (void)conn; (void)req; }
 void tr_host_handle_file_get(tailhttp_conn_t *conn, const tailhttp_req_t *req) { (void)conn; (void)req; }
 void tr_host_handle_clipboard_image(tailhttp_conn_t *conn, const tailhttp_req_t *req) { (void)conn; (void)req; }
