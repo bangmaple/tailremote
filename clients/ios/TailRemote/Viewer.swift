@@ -86,6 +86,12 @@ struct Viewer: UIViewRepresentable {
             if (error as NSError).code != NSURLErrorCancelled { failed(error.localizedDescription) }
         }
 
+        // A real iPhone refused play() with NotAllowedError, even muted, despite the configuration above.
+        // A call from the app counts as a tap and unlocks the player.
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            webView.evaluateJavaScript("document.getElementById('screen')?.play().catch(() => {}); null")
+        }
+
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
 
         func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
