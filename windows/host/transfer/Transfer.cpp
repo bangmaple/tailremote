@@ -622,12 +622,16 @@ std::optional<Transfer::OpenedDownload> Transfer::openDownload(const std::string
     }
     if (!found || found->path.empty()) return std::nullopt;
 
+    return openPath(found->path, found->name);
+}
+
+std::optional<Transfer::OpenedDownload> Transfer::openPath(const std::wstring& path, const std::string& name) const {
     SessionUserImpersonation impersonate(/*requireInService=*/fixtureDirectory_.empty());
     if (!impersonate.ok) return std::nullopt;
 
     constexpr DWORD kShare = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     constexpr DWORD kBaseFlags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN;
-    HANDLE h = CreateFileW(found->path.c_str(), GENERIC_READ, kShare, nullptr, OPEN_EXISTING,
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, kShare, nullptr, OPEN_EXISTING,
                            kBaseFlags | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (h == INVALID_HANDLE_VALUE) return std::nullopt;
 
@@ -649,7 +653,7 @@ std::optional<Transfer::OpenedDownload> Transfer::openDownload(const std::string
         }
         const bool isCloudPlaceholder = (tagInfo.ReparseTag & 0xFFFF0FFFUL) == 0x9000001AUL;
         if (!isCloudPlaceholder) return closeAndFail();
-        HANDLE hydrated = CreateFileW(found->path.c_str(), GENERIC_READ, kShare, nullptr, OPEN_EXISTING, kBaseFlags,
+        HANDLE hydrated = CreateFileW(path.c_str(), GENERIC_READ, kShare, nullptr, OPEN_EXISTING, kBaseFlags,
                                       nullptr);
         if (hydrated == INVALID_HANDLE_VALUE) return closeAndFail();
         BY_HANDLE_FILE_INFORMATION hydratedInfo{};
@@ -671,7 +675,53 @@ std::optional<Transfer::OpenedDownload> Transfer::openDownload(const std::string
 
     LARGE_INTEGER sz{};
     if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0) return closeAndFail();
-    return OpenedDownload{h, found->name, static_cast<uint64_t>(sz.QuadPart)};
+    return OpenedDownload{h, name, static_cast<uint64_t>(sz.QuadPart)};
+}
+
+std::optional<Transfer::Folder> Transfer::listFolder(const std::string& utf8Path) const {
+    constexpr size_t kMaxEntries = 5000;
+    std::wstring wanted = i18n::toWide(utf8Path), folder;
+    // Before impersonating: only the service itself may ask for the user's token.
+    if (wanted.empty() && !knownFolder(FOLDERID_Profile, wanted)) return std::nullopt;
+    SessionUserImpersonation impersonate(/*requireInService=*/fixtureDirectory_.empty());
+    if (!impersonate.ok) return std::nullopt;
+    if (!canonicalizeRealDirectory(wanted, folder)) return std::nullopt;
+
+    Folder out;
+    out.path = i18n::toUtf8(folder);
+    std::replace(out.path.begin(), out.path.end(), '\\', '/');
+    WIN32_FIND_DATAW found{};
+    HANDLE find = FindFirstFileW(fs::join(folder, L"*").c_str(), &found);
+    if (find == INVALID_HANDLE_VALUE) return std::nullopt;
+    do {
+        const std::wstring_view name = found.cFileName;
+        if (name == L"." || name == L"..") continue;
+        const bool dir = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        // Links are left out; OneDrive placeholders are ordinary files to the user.
+        const bool link = (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
+                          (found.dwReserved0 & 0xFFFF0FFFu) != 0x9000001Au;
+        if (link || (found.dwFileAttributes & FILE_ATTRIBUTE_DEVICE) != 0) continue;
+        const uint64_t size = (static_cast<uint64_t>(found.nFileSizeHigh) << 32) | found.nFileSizeLow;
+        out.entries.push_back({i18n::toUtf8(found.cFileName), dir, dir ? 0 : size});
+    } while (out.entries.size() < kMaxEntries && FindNextFileW(find, &found));
+    FindClose(find);
+    return out;
+}
+
+std::optional<Transfer::OpenedDownload> Transfer::openFile(const std::string& utf8Path) const {
+    std::wstring path = i18n::toWide(utf8Path), folder;
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    const size_t slash = path.rfind(L'\\');
+    if (slash == std::wstring::npos) return std::nullopt;
+    const std::wstring name = path.substr(slash + 1);
+    // A colon would name another stream of the file.
+    if (name.empty() || name == L"." || name == L".." || name.find(L':') != std::wstring::npos) return std::nullopt;
+    {
+        // openPath checks the file itself; the folder holding it must be a real one too.
+        SessionUserImpersonation impersonate(/*requireInService=*/fixtureDirectory_.empty());
+        if (!impersonate.ok || !canonicalizeRealDirectory(path.substr(0, slash + 1), folder)) return std::nullopt;
+    }
+    return openPath(fs::join(folder, name), i18n::toUtf8(name));
 }
 
 } // namespace tv

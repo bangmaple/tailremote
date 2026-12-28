@@ -123,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return (entry.url, entry.name)
                 }
             },
+            registerFolder: { _ = transfer.registerProbedFolder($0) },
             localKeyURL: localKeyURL
         )
         host.onDirectConfigChanged = { [server] config, done in

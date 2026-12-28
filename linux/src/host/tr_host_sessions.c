@@ -356,7 +356,7 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
             if (update_size) tr_capture_request_settle(cap);
         }
         if (has_bitrate && s->rtc) {
-            tailrtc_set_bitrate_limits(s->rtc, 300000u, new_cap);
+            tailrtc_set_bitrate_limits(s->rtc, s->min_bitrate_bps < new_cap ? s->min_bitrate_bps : new_cap, new_cap);
         }
         pthread_mutex_unlock(&host->mu);
         tr_json_free(body);
@@ -461,7 +461,7 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
             tr_input_set_portal_stream(s->input, tr_capture_get_portal_session(new_cap),
                                        tr_capture_get_portal_node(new_cap));
         }
-        if (has_bitrate && s->rtc) tailrtc_set_bitrate_limits(s->rtc, 300000u, new_limit);
+        if (has_bitrate && s->rtc) tailrtc_set_bitrate_limits(s->rtc, s->min_bitrate_bps < new_limit ? s->min_bitrate_bps : new_limit, new_limit);
         atomic_store(&s->force_idr, true);
         tr_capture_request_settle(new_cap);
         pthread_mutex_unlock(&host->mu);

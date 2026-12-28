@@ -58,6 +58,9 @@ bool tr_capture_display_hdr(const tr_display_t *display) { (void)display; return
 bool tr_stylus_uinput_available(void) { return false; }
 void tr_stylus_uinput_close(tr_stylus_uinput_t *st, tr_input_t *in) { (void)st; (void)in; }
 static int g_input_releases;
+static int g_speaker_switches;
+static bool g_speakers_are_off;
+void tr_host_speakers_off(bool off) { g_speaker_switches++; g_speakers_are_off = off; }
 void tr_input_release_all(tr_input_t *in) { (void)in; g_input_releases++; }
 bool tr_encoder_supports_hdr10(void) { return false; }
 bool tr_encoder_supports_hevc(void) { return false; }
@@ -347,14 +350,15 @@ int main(void) {
                  "GET /api/settings HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nCookie: tr_auth=%s\r\nConnection: close\r\n\r\n",
                  (unsigned)direct_port, host->direct_token);
         assert(send_http(direct_port, req).status == 403);
-        /* Turning input off lets go of what connected viewers hold, once. */
+        /* Turning input off lets go of what connected viewers hold, and sound off switches the speakers, once. */
         static tr_session_t viewer;
         viewer.input = (tr_input_t *)&viewer;
         tr_session_t *slot = host->sessions[0];
         host->sessions[0] = &viewer;
         g_input_releases = 0;
+        g_speaker_switches = 0;
         for (int i = 0; i < 2; i++) {
-            const char *off = "{\"input\":false}";
+            const char *off = "{\"input\":false,\"sound\":false}";
             snprintf(req, sizeof(req),
                      "POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nOrigin: http://127.0.0.1:%u\r\n"
                      TR_LOCAL_KEY_HEADER ": %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
@@ -362,6 +366,7 @@ int main(void) {
             assert(send_http(main_port, req).status == 200);
         }
         assert(g_input_releases == 1);
+        assert(g_speaker_switches == 1 && g_speakers_are_off);
         host->sessions[0] = slot;
 
         /* A damaged file turns everything off; a missing one is a fresh install. */

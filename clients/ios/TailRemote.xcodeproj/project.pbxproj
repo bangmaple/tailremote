@@ -1,0 +1,58 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		A10000000000000000000001 = {isa = PBXProject; buildConfigurationList = A10000000000000000000007; compatibilityVersion = "Xcode 16.0"; developmentRegion = en; knownRegions = (en, Base); mainGroup = A10000000000000000000002; productRefGroup = A10000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (A10000000000000000000006); };
+		A10000000000000000000002 = {isa = PBXGroup; children = (A10000000000000000000003, A10000000000000000000004); sourceTree = "<group>"; };
+		A10000000000000000000003 = {isa = PBXFileSystemSynchronizedRootGroup; path = TailRemote; sourceTree = "<group>"; };
+		A10000000000000000000004 = {isa = PBXGroup; children = (A10000000000000000000005); name = Products; sourceTree = "<group>"; };
+		A10000000000000000000005 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TailRemote.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000006 = {isa = PBXNativeTarget; buildConfigurationList = A10000000000000000000008; buildPhases = (A1000000000000000000000D, A1000000000000000000000E, A1000000000000000000000F); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (A10000000000000000000003); name = TailRemote; productName = TailRemote; productReference = A10000000000000000000005; productType = "com.apple.product-type.application"; };
+		A10000000000000000000007 = {isa = XCConfigurationList; buildConfigurations = (A10000000000000000000009, A1000000000000000000000A); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		A10000000000000000000008 = {isa = XCConfigurationList; buildConfigurations = (A1000000000000000000000B, A1000000000000000000000C); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		A10000000000000000000009 = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SWIFT_VERSION = 5.0; ONLY_ACTIVE_ARCH = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; }; name = Debug; };
+		A1000000000000000000000A = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SWIFT_VERSION = 5.0; SWIFT_COMPILATION_MODE = wholemodule; }; name = Release; };
+		A1000000000000000000000B = {isa = XCBuildConfiguration; buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = TailRemote;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Sends your camera to the computer you control.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connects to your computer on the local network.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Sends your microphone to the computer you control.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				MARKETING_VERSION = 2.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.bangmaple.tailremote;
+				PRODUCT_NAME = TailRemote;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			}; name = Debug; };
+		A1000000000000000000000C = {isa = XCBuildConfiguration; buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = TailRemote;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Sends your camera to the computer you control.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connects to your computer on the local network.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Sends your microphone to the computer you control.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				MARKETING_VERSION = 2.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.bangmaple.tailremote;
+				PRODUCT_NAME = TailRemote;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			}; name = Release; };
+		A1000000000000000000000D = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A1000000000000000000000E = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A1000000000000000000000F = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+	};
+	rootObject = A10000000000000000000001;
+}

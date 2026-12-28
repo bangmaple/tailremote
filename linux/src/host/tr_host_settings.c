@@ -38,8 +38,11 @@ void tr_host_handle_settings(tr_host_t *host, tailhttp_conn_t *conn, const tailh
         else if (!tr_settings_save_server(&s)) status = 500;
         else {
             bool was_off = tr_host_off(host, TR_OFF_INPUT);
+            bool sound_was_off = tr_host_off(host, TR_OFF_SOUND);
             tr_host_server_settings_set(host, &s);
             if (!was_off && tr_host_off(host, TR_OFF_INPUT)) release_held_input(host);
+            bool sound_off = tr_host_off(host, TR_OFF_SOUND);
+            if (sound_off != sound_was_off) tr_host_speakers_off(sound_off);
         }
         tr_json_free(body);
     }

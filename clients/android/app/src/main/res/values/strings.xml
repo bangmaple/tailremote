@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TailRemote</string>
+    <string name="address_label">Computer address</string>
+    <string name="address_hint">https://my-computer.example.ts.net</string>
+    <string name="address_bad">Enter an http or https address.</string>
+    <string name="connect">Connect</string>
+    <string name="load_failed">Cannot reach the computer: %1$s</string>
+    <string name="downloading">Downloading %1$s</string>
+    <string name="leave">Disconnect from this computer?</string>
+</resources>

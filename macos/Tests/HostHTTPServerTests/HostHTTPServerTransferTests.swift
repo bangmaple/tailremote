@@ -90,6 +90,39 @@ extension HostHTTPServerTests {
         }
     }
 
+    func testNativeClientBrowsesHostFolders() async throws {
+        let folder = uploads.appendingPathComponent("browse")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("sub"), withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: folder.appendingPathComponent("a.txt"))
+        XCTAssertEqual(mkfifo(folder.appendingPathComponent("pipe").path, 0o600), 0)
+        try await withServer { server, port in
+            func get(_ target: String, native: Bool = true, key: Bool = true) throws -> (status: Int, body: Data) {
+                let client = try TCPClient(port: port)
+                defer { client.close() }
+                try client.write("GET \(target) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n"
+                    + (key ? "\(LocalKeyStore.headerName): \(server.localKey)\r\n" : "")
+                    + (native ? "X-TailRemote: 1\r\n" : "") + "\r\n")
+                let response = try client.response()
+                return (response.status, response.body)
+            }
+            let list = "/api/files/list?path=\(folder.path)", file = "/api/files/get?path=\(folder.path)"
+            let listed = try get(list)
+            XCTAssertEqual(listed.status, 200)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: listed.body) as? [String: Any])
+            let entries = try XCTUnwrap(json["entries"] as? [[String: Any]])
+            XCTAssertEqual(entries.compactMap { $0["name"] as? String }.sorted(), ["a.txt", "sub"])
+            XCTAssertEqual(entries.first { $0["name"] as? String == "a.txt" }?["size"] as? Int, 5)
+            let content = try get(file + "/a.txt")
+            XCTAssertEqual(content.status, 200)
+            XCTAssertEqual(content.body, Data("hello".utf8))
+            XCTAssertEqual(try get(list, native: false).status, 403)
+            XCTAssertEqual(try get(file + "/a.txt", native: false).status, 403)
+            XCTAssertNotEqual(try get(file + "/a.txt", key: false).status, 200)
+            XCTAssertEqual(try get("/api/files/get?path=a.txt").status, 400)
+            for bad in ["/missing", "/sub", "/pipe"] { XCTAssertEqual(try get(file + bad).status, 404, bad) }
+        }
+    }
+
     func testHTTPTransferPacerStateMachine() {
         let clock = OSAllocatedUnfairLock<UInt64>(initialState: 10_000_000_000)
         let pacer = HTTPTransferPacer(nowNs: { clock.withLock { $0 } })

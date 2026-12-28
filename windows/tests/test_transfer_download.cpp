@@ -362,6 +362,38 @@ void testFolderDestinationUploadContract() {
 
 } // namespace
 
+static void testHostFolderBrowsing() {
+    const std::wstring root = makeTempDir(L"browse");
+    const std::wstring folder = tv::fs::join(root, L"folder");
+    CHECK(CreateDirectoryW(folder.c_str(), nullptr));
+    writeAllFile(tv::fs::join(root, L"a.txt"), "hello");
+    writeAllFile(tv::fs::join(folder, L"b.txt"), "inner");
+    const std::wstring junction = tv::fs::join(root, L"link");
+    CHECK(createDirectoryJunction(junction, folder));
+    tv::Transfer transfer(root);
+    const std::string base = tv::i18n::toUtf8(root);
+
+    const auto listed = transfer.listFolder(base);
+    CHECK(listed.has_value());
+    CHECK(listed->path.find('\\') == std::string::npos);
+    CHECK(listed->entries.size() == 2); // the junction is left out
+    for (const auto& e : listed->entries) {
+        CHECK(e.name == (e.dir ? "folder" : "a.txt"));
+        if (!e.dir) CHECK(e.size == 5);
+    }
+    const auto opened = transfer.openFile(listed->path + "/a.txt");
+    CHECK(opened.has_value());
+    CHECK(opened->size == 5);
+    CloseHandle(opened->handle);
+
+    for (const char* bad : {"/missing.txt", "/folder", "/folder/../a.txt", "/a.txt:stream", "/link/b.txt"})
+        CHECK(!transfer.openFile(listed->path + bad).has_value());
+    CHECK(!transfer.listFolder(listed->path + "/link").has_value());
+    CHECK(!transfer.listFolder(listed->path + "/folder/..").has_value());
+    RemoveDirectoryW(junction.c_str());
+    tv::fs::removeAll(root);
+}
+
 int main() {
     testOpenDownloadValidAndResponseStream();
     testOpenDownloadRejectsMissingDirAndSymlink();
@@ -369,6 +401,7 @@ int main() {
     testUploadFilenameStripsBidiControlsAndPreservesUnicode();
     testExtendedPathPrefixAndNormalizeCanonicalDirectory();
     testFolderDestinationUploadContract();
+    testHostFolderBrowsing();
     if (gFailures > 0) {
         std::fprintf(stderr, "%d test(s) failed.\n", gFailures);
         return 1;

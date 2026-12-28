@@ -54,10 +54,24 @@ public:
                                int* httpStatus = nullptr,
                                const std::string& rawDestinationPath = {}) const;
     std::optional<OpenedDownload> openDownload(const std::string& token) const;
+    struct FolderEntry {
+        std::string name;
+        bool dir = false;
+        uint64_t size = 0;
+    };
+    struct Folder {
+        std::string path;  // with forward slashes
+        std::vector<FolderEntry> entries;
+    };
+    // Lists a folder as the signed-in user; an empty path is that user's home.
+    std::optional<Folder> listFolder(const std::string& utf8Path) const;
+    // Opens a file by path as the signed-in user.
+    std::optional<OpenedDownload> openFile(const std::string& utf8Path) const;
     std::optional<std::vector<uint8_t>> pollClipboard();
     static int runReadClipboardFilesHelper();
 
 private:
+    std::optional<OpenedDownload> openPath(const std::wstring& path, const std::string& name) const;
     struct ProbedFolderEntry {
         std::wstring key;
         uint64_t expiresAtMs = 0;

@@ -254,6 +254,7 @@ tailrtc_t *tr_host_create_rtc(tr_session_t *s);
 tr_capture_t *tr_host_create_capture(tr_session_t *s);
 void tr_host_start_audio(tr_session_t *s);
 void tr_host_speakers_redirect(tr_session_t *s);
+void tr_host_speakers_off(bool off);
 void tr_host_mic_write(tr_session_t *s, const uint8_t *pcm, size_t len);
 void tr_host_camera_write(tr_session_t *s, const uint8_t *msg, size_t len);
 void tr_host_devices_release(tr_session_t *s);

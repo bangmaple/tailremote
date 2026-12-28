@@ -228,9 +228,30 @@ static void redirect_release(redirect_t *r) {
     pthread_mutex_unlock(&g_dev_mu);
 }
 
+static bool g_speakers_off;
+
+/* Call with g_dev_mu held. */
+static void speakers_route(void) {
+    const char *sink = g_speakers_off ? g_speakers.previous : g_speakers.name;
+    if (g_speakers.users <= 0 || !sink[0]) return;
+    const char *argv[] = { "pactl", "set-default-sink", sink, NULL };
+    pactl(argv, NULL, 0);
+}
+
+/* With sound switched off, connected clients play nothing, so this computer's own speakers take over. */
+void tr_host_speakers_off(bool off) {
+    pthread_mutex_lock(&g_dev_mu);
+    g_speakers_off = off;
+    speakers_route();
+    pthread_mutex_unlock(&g_dev_mu);
+}
+
 void tr_host_speakers_redirect(tr_session_t *s) {
     redirect_acquire(&g_speakers);
     s->redirected_speakers = true;
+    pthread_mutex_lock(&g_dev_mu);
+    if (g_speakers_off) speakers_route();
+    pthread_mutex_unlock(&g_dev_mu);
 }
 
 /* 48 kHz mono s16le from the client. */

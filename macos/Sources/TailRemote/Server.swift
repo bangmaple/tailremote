@@ -84,6 +84,7 @@ actor HostHTTPServer {
     typealias Handler = @Sendable (HostRequest) async throws -> HostResponse
     typealias UploadCreator = @Sendable (String, String, String?, String?, Bool, String?) async throws -> (url: URL, handle: FileHandle?, relativePath: String, releaseLease: (@Sendable () -> Void)?)
     typealias DownloadLookup = @Sendable (String) async -> (url: URL, name: String)?
+    typealias FolderRegistrar = @Sendable (String) -> Void
     typealias TailscaleProxyVerifier = @Sendable (_ clientIP: String, _ clientPort: UInt16, _ serverPort: UInt16) -> Bool
 
     private let listener: TailHTTPServer
@@ -100,6 +101,7 @@ actor HostHTTPServer {
     private let handler: Handler
     private let createUpload: UploadCreator
     private let downloadLookup: DownloadLookup
+    private let registerFolder: FolderRegistrar
     private let appleTouchIconProvider: (@Sendable () -> Data?)?
     private let tailscaleProxyVerifier: TailscaleProxyVerifier
     nonisolated let localKey: String
@@ -152,6 +154,7 @@ actor HostHTTPServer {
         handler: @escaping Handler,
         createUpload: @escaping UploadCreator,
         downloadLookup: @escaping DownloadLookup,
+        registerFolder: @escaping FolderRegistrar = { _ in },
         appleTouchIconProvider: (@Sendable () -> Data?)? = nil,
         pacer: HTTPTransferPacer = .shared,
         tailscaleProxyVerifier: @escaping TailscaleProxyVerifier = {
@@ -166,6 +169,7 @@ actor HostHTTPServer {
         self.handler = handler
         self.createUpload = createUpload
         self.downloadLookup = downloadLookup
+        self.registerFolder = registerFolder
         self.appleTouchIconProvider = appleTouchIconProvider
         self.tailscaleProxyVerifier = tailscaleProxyVerifier
         self.localKey = localKey
@@ -424,6 +428,44 @@ actor HostHTTPServer {
         }
     }
 
+    /// The file panel of the native clients. The custom header forces a CORS preflight, so web pages cannot call it.
+    private nonisolated func handleHostFiles(_ request: HTTPRequest) async -> HostResponse {
+        guard request.headers["x-tailremote"] != nil else { return .error("Native client only.", status: 403) }
+        let wanted = request.query["path"] ?? ""
+        let path = wanted.isEmpty ? NSHomeDirectory() : wanted
+        guard path.hasPrefix("/") else { return .error("Path must be absolute.", status: 400) }
+        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        if request.path == "/api/files/get" {
+            // Only regular files: opening a pipe would block.
+            let body = try? await HTTPFileIO.run({
+                guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                    throw CocoaError(.fileReadUnknown)
+                }
+                return try HTTPFileBody(url: url)
+            })
+            guard let body else { return .error("Cannot open that file.", status: 404) }
+            return HostResponse(status: 200, headers: [
+                "content-type": "application/octet-stream", "cache-control": "no-store", "x-frame-options": "DENY",
+            ], file: body)
+        }
+        let listed: [HostFolderEntry]? = try? await HTTPFileIO.run({
+            let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .fileSizeKey]
+            var entries: [HostFolderEntry] = []
+            for item in try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: Array(keys)) {
+                guard entries.count < 5000 else { break }
+                guard let values = try? item.resourceValues(forKeys: keys) else { continue }
+                let isFolder = values.isDirectory == true
+                guard isFolder || values.isRegularFile == true else { continue }
+                entries.append(HostFolderEntry(name: item.lastPathComponent, dir: isFolder, size: isFolder ? 0 : values.fileSize ?? 0))
+            }
+            return entries
+        })
+        guard let listed else { return .error("Cannot open that folder.", status: 404) }
+        registerFolder(url.path)
+        let entries = listed.map { ["name": $0.name, "dir": $0.dir, "size": $0.size] as [String: Any] }
+        return (try? .json(["path": url.path, "entries": entries])) ?? .error("Cannot list that folder.", status: 500)
+    }
+
     private nonisolated func handleFileDownload(_ request: HTTPRequest) async -> HostResponse {
         guard let token = request.query["token"], !token.isEmpty,
               let entry = await downloadLookup(token),
@@ -498,6 +540,9 @@ actor HostHTTPServer {
         if request.path == "/api/files/download" && request.method == "GET" {
             return await handleFileDownload(request)
         }
+        if request.method == "GET" && (request.path == "/api/files/list" || request.path == "/api/files/get") {
+            return await handleHostFiles(request)
+        }
         if request.path.hasPrefix("/api/") {
             if request.method != "GET" && !originMatches(request.headers["origin"], expected: origin) {
                 return .error("Open this action from TailRemote.", status: 403)
@@ -557,4 +602,10 @@ actor HostHTTPServer {
         }
         return .error("Web resource not found.", status: 404)
     }
+}
+
+private struct HostFolderEntry: Sendable {
+    let name: String
+    let dir: Bool
+    let size: Int
 }

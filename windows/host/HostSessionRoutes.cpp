@@ -568,6 +568,32 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         res.set_header("X-Frame-Options", "DENY");
         res.set_header("Content-Disposition", "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" + encoded);
     });
+    // Browsing for the native client. The custom header makes a browser ask first, which other sites fail.
+    srv.Get("/api/files/list", [&](const Req& r, Res& res) {
+        if (r.get_header_value("X-TailRemote").empty()) return replyError(res, "Native client only.", 403);
+        auto folder = transfer.listFolder(r.get_param_value("path"));
+        if (!folder) return replyError(res, "Cannot open that folder.", 404);
+        transfer.registerProbedFolder(folder->path);
+        auto doc = MutJsonDoc::object();
+        doc.root().set("path", folder->path);
+        auto entries = doc.root().addArr("entries");
+        for (const auto& e : folder->entries) {
+            auto item = entries.pushObj();
+            item.set("name", e.name);
+            item.set("dir", e.dir);
+            item.set("size", e.size);
+        }
+        reply(res, doc);
+    });
+    srv.Get("/api/files/get", [&](const Req& r, Res& res) {
+        if (r.get_header_value("X-TailRemote").empty()) return replyError(res, "Native client only.", 403);
+        auto opened = transfer.openFile(r.get_param_value("path"));
+        if (!opened) return replyError(res, "Cannot open that file.", 404);
+        res.set_header("Cache-Control", "no-store");
+        if (!res.file(opened->handle, "application/octet-stream"))
+            return replyError(res, "Cannot open that file.", 404);
+        res.set_header("X-Frame-Options", "DENY");
+    });
     srv.Get("/api/sessions/{session}/stats", sessionRoute);
     srv.Post("/api/sessions/{session}/audio", sessionRoute);
     srv.Post("/api/sessions/{session}/stream", sessionRoute);
