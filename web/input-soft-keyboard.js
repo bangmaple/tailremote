@@ -1,3 +1,5 @@
+import { isIOSWebKit } from './codec.js';
+
 export const modifierBits = {
   ShiftLeft: 1,
   ShiftRight: 1,
@@ -91,6 +93,26 @@ export function resolveSoftShortcut(value, mods) {
     if (shifted) return { code: shifted, shift: true };
   }
   return null;
+}
+
+// The physical key for a typed character, so that the host's own input method composes the text.
+export function charToKey(character) {
+  if (/^[a-z]$/i.test(character)) return { code: 'Key' + character.toUpperCase(), shift: character !== character.toLowerCase() };
+  if (/^\d$/.test(character)) return { code: 'Digit' + character, shift: false };
+  if (softUnshiftedCodes[character]) return { code: softUnshiftedCodes[character], shift: false };
+  if (character === '\u2018' || character === '\u2019') return { code: 'Quote', shift: false };
+  if (softShiftedCodes[character]) return { code: softShiftedCodes[character], shift: true };
+  return null;
+}
+
+// iOS keyboards also send key events, but only hardware ones agree with their Shift state.
+export function isHardwareKey(event) {
+  if (!event.code || event.code === 'Unidentified') return false;
+  if (event.ctrlKey || event.altKey || event.metaKey || [...(event.key || '')].length !== 1) return true;
+  const expected = charToKey(event.key);
+  if (expected?.code !== event.code) return false;
+  const caps = /^[a-z]$/i.test(event.key) && Boolean(event.getModifierState?.('CapsLock'));
+  return event.code === 'Space' || expected.shift === (Boolean(event.shiftKey) !== caps);
 }
 
 const hangulDegradedKeys = new Set(['', 'HangulMode', 'Process', 'Unidentified', 'Alt', 'AltGraph']);
@@ -386,6 +408,7 @@ export function installSoftKeyboard({
 }) {
   const spacer = '\u200b';
   const androidProxy = isAndroidTouchDevice(touchViewer);
+  const iosKeys = isIOSWebKit();
   let compositionTimer = 0;
   let compositionCancelled = false;
   let composing = false;
@@ -468,6 +491,11 @@ export function installSoftKeyboard({
           if (clipAction === 'copy' && onRemoteClipboardAction) {
             enqueue(() => onRemoteClipboardAction());
           }
+          keyTap(code, shift);
+        }
+      } else if (iosKeys && [...value].every(charToKey)) {
+        for (const character of value) {
+          const { code, shift } = charToKey(character);
           keyTap(code, shift);
         }
       } else {
@@ -553,6 +581,17 @@ export function installSoftKeyboard({
       }
     }
   });
+  if (iosKeys && onHardwareKey) {
+    const onFieldKey = (event) => {
+      if (isHardwareKey(event)) onHardwareKey(event);
+      else if (event.type === 'keydown' && event.key === 'Enter') {
+        event.preventDefault();
+        keyTap('Enter');
+      }
+    };
+    softKeyboard.addEventListener('keydown', onFieldKey);
+    softKeyboard.addEventListener('keyup', onFieldKey);
+  }
   if (androidProxy && onHardwareKey) {
     const onProxyKey = (event) => {
       const isModKey =

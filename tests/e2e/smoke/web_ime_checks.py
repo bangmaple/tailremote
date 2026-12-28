@@ -1,5 +1,60 @@
 """IME key and soft keyboard ordering checks through the minified app."""
 
+from .web_checks import _desktop_status
+from .web_harness import close_cdp_target, open_cdp_target
+
+
+def run_ios_raw_key_check(cdp, base_url, status_state, wait_until):
+    """On iOS the host composes text, so typing must arrive as key presses."""
+    previous = dict(status_state)
+    status_state.clear()
+    status_state.update(_desktop_status("ios-keys"))
+    target, sid = open_cdp_target(cdp)
+    try:
+        cdp.call("Emulation.setUserAgentOverride", {
+            "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+            "platform": "iPhone",
+        }, session_id=sid)
+        cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5}, session_id=sid)
+        cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
+          window.__keys = [];
+          const create = RTCPeerConnection.prototype.createDataChannel;
+          RTCPeerConnection.prototype.createDataChannel = function(label, options) {
+            if (label !== 'input') return create.call(this, label, options);
+            window.__open = true;
+            return {readyState: 'open', bufferedAmount: 0, addEventListener() {}, removeEventListener() {}, close() {},
+              send(data) {
+                const b = new Uint8Array(data.buffer || data, data.byteOffset || 0, data.byteLength);
+                if (b[0] === 5) window.__keys.push(new TextDecoder().decode(b.subarray(4, 4 + b[3])));
+                if (b[0] === 7) window.__keys.push('text');
+              }};
+          };"""}, session_id=sid)
+        cdp.call("Page.navigate", {"url": f"{base_url}/display/ios-keys"}, session_id=sid)
+        wait_until(lambda: cdp.evaluate("window.__open === true", sid), "iOS input channel did not open")
+        result = cdp.evaluate("""(() => {
+          const field = document.getElementById('softKeyboard');
+          field.focus();
+          window.__keys.length = 0;
+          const key = (type, key, code, extra = {}) => field.dispatchEvent(
+            new KeyboardEvent(type, {key, code, bubbles: true, cancelable: true, ...extra}));
+          const take = () => window.__keys.splice(0);
+          key('keydown', 'a', 'KeyA'); key('keyup', 'a', 'KeyA');
+          const hardware = take();
+          key('keydown', 'W', 'KeyW');
+          field.value += 'W';
+          field.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: 'W', bubbles: true}));
+          const onScreen = take();
+          key('keydown', 'Enter', '');
+          return {type: field.type, focused: document.activeElement === field, hardware, onScreen, enter: take()};
+        })()""", sid)
+        expected = {"type": "password", "focused": True, "hardware": ["KeyA"], "onScreen": ["ShiftLeft", "KeyW"], "enter": ["Enter"]}
+        if result != expected:
+            raise RuntimeError(f"iOS raw key check failed: {result!r}")
+    finally:
+        close_cdp_target(cdp, target, sid)
+        status_state.clear()
+        status_state.update(previous)
+
 
 def run_ime_checks(cdp, session_id, status_state, wait_until):
     cdp.evaluate(
