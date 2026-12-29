@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreVideo
 import Foundation
 import XCTest
 @testable import TailRemote
@@ -396,5 +397,55 @@ final class DevicePermissionTests: XCTestCase {
         XCTAssertFalse(host.mayTransferFiles(clientIP: "100.64.0.1", direct: false, local: false))
         XCTAssertTrue(host.mayTransferFiles(clientIP: "100.64.0.1", direct: true, local: false))
         XCTAssertTrue(host.mayTransferFiles(clientIP: nil, direct: false, local: true))
+    }
+}
+
+final class StillPictureTests: XCTestCase {
+    private final class Submissions: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [(stamp: Int64, key: Bool)] = []
+        var all: [(stamp: Int64, key: Bool)] { lock.withLock { list } }
+        func add(_ stamp: Int64, _ key: Bool) { lock.withLock { list.append((stamp, key)) } }
+    }
+
+    @MainActor
+    func testAStillPictureIsEncodedFourMoreTimesThenNothing() async throws {
+        let transport = try TailRTCBackend(useSystemAudioCapture: false).makeSession()
+        let capture = MediaCapture(transport: transport)
+        defer {
+            capture.stop()
+            transport.close()
+        }
+        let seen = Submissions()
+        capture.onSubmit = { seen.add($0, $1) }
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_32BGRA, nil, &buffer)
+        let image = try XCTUnwrap(buffer)
+        func now() -> Int64 { Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) }
+
+        // The first frame creates the encoder, which can take seconds: let that pass before measuring.
+        capture.pushCapturedFrame(image, timestampNs: now())
+        for _ in 0..<600 where seen.all.count < 5 { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(seen.all.count, 5)
+        let warm = seen.all.count
+
+        // Changes closer than 200 ms apart are never repeated.
+        for _ in 0..<3 {
+            capture.pushCapturedFrame(image, timestampNs: now())
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(seen.all.count, warm + 3)
+        try await Task.sleep(for: .milliseconds(1200))
+        let all = Array(seen.all.dropFirst(warm))
+        XCTAssertEqual(all.count, 7)
+        guard all.count == 7 else { return }
+        XCTAssertGreaterThanOrEqual(all[3].stamp - all[2].stamp, 190_000_000)
+        XCTAssertLessThan(all[6].stamp - all[3].stamp, 200_000_000)
+        XCTAssertFalse(all.contains { $0.key })
+
+        capture.setHeld(true)
+        capture.pushCapturedFrame(image, timestampNs: now())
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(seen.all.count, warm + 7, "a held session sends no picture")
     }
 }

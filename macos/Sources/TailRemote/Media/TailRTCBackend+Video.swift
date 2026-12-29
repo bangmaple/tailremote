@@ -107,25 +107,12 @@ extension TailRTCSession {
         bps: Int,
         isFixed: Bool = false,
         isSettle: Bool = false,
-        isKeyFrame: Bool = false,
-        pixels: Int = 0,
         lowLatency: Bool,
         dataRateLimitBps: Int? = nil
     ) {
         let effectiveBps: Int
         if isFixed {
             effectiveBps = bps
-        } else if isSettle && !isKeyFrame {
-            let floorBps: Int
-            if pixels > 2560 * 1440 {
-                floorBps = 5_000_000
-            } else if pixels > 1920 * 1080 {
-                floorBps = 3_500_000
-            } else {
-                floorBps = 2_500_000
-            }
-            let capBps = stateLock.withLock { $0.maxBitrateCapBps }
-            effectiveBps = min(capBps, max(bps, floorBps))
         } else if isSettle {
             effectiveBps = bps
         } else {
@@ -139,7 +126,7 @@ extension TailRTCSession {
         )
         if !lowLatency {
             let windowSec = 0.5
-            let burstMultiplier = isSettle ? 2.0 : 1.50
+            let burstMultiplier = 1.50
             let limitBps = max(300_000, dataRateLimitBps ?? clamped)
             let bytesLimit = max(30_000, Int(Double(limitBps) / 8.0 * burstMultiplier * windowSec))
             let dataRateLimits: [NSNumber] = [NSNumber(value: bytesLimit), NSNumber(value: windowSec)]
@@ -176,8 +163,13 @@ extension TailRTCSession {
         color: MediaColor,
         preferSpeed: Bool = true
     ) -> (session: VTCompressionSession?, oldEncoder: OwnedVTEncoder?, lowLatency: Bool) {
-        if let vtEncoder, vtWidth == width, vtHeight == height, vtColor == color,
-           (!isHEVC || vtPrefersSpeed == preferSpeed) {
+        if let vtEncoder, vtWidth == width, vtHeight == height, vtColor == color {
+            // Changed on the live session: a new one would have to start with a keyframe.
+            if isHEVC && vtPrefersSpeed != preferSpeed {
+                _ = VTSessionSetProperty(vtEncoder.session, key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
+                                         value: preferSpeed ? kCFBooleanTrue : kCFBooleanFalse)
+                vtPrefersSpeed = preferSpeed
+            }
             return (vtEncoder.session, nil, vtEncoder.isLowLatencyRateControl)
         }
         videoEncoderGeneration &+= 1
@@ -390,10 +382,9 @@ extension TailRTCSession {
                     if hevcMotionFrames >= 3 { preferSpeed = true }
                 }
             }
-            let modeChanged = isHEVC && vtEncoder != nil && vtPrefersSpeed != preferSpeed
             let (enc, old, isLL) = ensureEncoderLocked(width: width, height: height, color: frameColor, preferSpeed: preferSpeed)
             let (kf, kfDropped, currentBps): (Bool, Bool, Int) = stateLock.withLock { state in
-                let result = (old != nil && !modeChanged) || forceKeyFrame || state.pendingKeyFrame
+                let result = old != nil || forceKeyFrame || state.pendingKeyFrame
                 state.pendingKeyFrame = false
                 return (result, state.keyFrameDropCount > 0, state.targetBitrateBps)
             }
@@ -488,7 +479,7 @@ extension TailRTCSession {
         }
         let framePixels = Int(width) * Int(height)
         if let newBps {
-            applyBitrateProperties(session, bps: newBps, isSettle: settleActive, isKeyFrame: shouldForceKF, pixels: framePixels, lowLatency: lowLatency)
+            applyBitrateProperties(session, bps: newBps, isSettle: settleActive, lowLatency: lowLatency)
         }
         if let expectedFpsUpdate {
             _ = VTSessionSetProperty(

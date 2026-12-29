@@ -80,13 +80,17 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     var trace: FrameTrace?
     #endif
     var didStop: (() -> Void)?
+    /// Tests watch what is handed to the encoder. Called on the capture queue.
+    var onSubmit: ((Int64, Bool) -> Void)?
 
     // Capture-queue state.
     private static let frameStatusKey: CFString = SCStreamFrameInfo.status.rawValue as CFString
     #if !TAILREMOTE_RELEASE_APP
     private static let frameDisplayTimeKey: CFString = SCStreamFrameInfo.displayTime.rawValue as CFString
     #endif
-    private static let settleIntervalsMs = [28, 35, 45, 55, 65, 80, 95, 110, 120]
+    // A still picture is encoded again after this pause, a few times at the frame pace, so it sharpens.
+    private static let stillDelayMs = 200
+    private static let stillRepeats = 4
     private static let initialDropRetryDelayMs = 30
     private static let postStopDropRetryDelayMs = 4
     private static let maxDropRetries = 96
@@ -244,6 +248,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         guard !held else { return }
         let stampNs = max(lastSubmissionNs + 1_000_000, timestampNs)
         lastSubmissionNs = stampNs
+        onSubmit?(stampNs, forceKeyFrame)
         transport.pushVideoFrame(image, timestampNs: stampNs, forceKeyFrame: forceKeyFrame)
     }
 
@@ -296,10 +301,9 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             disarmSettleTimerLocked()
             return
         }
-        let step = Self.settleIntervalsMs.count - settleFramesRemaining
-        let delayMs = step == 0
-            ? max(Self.settleIntervalsMs[0], postStopQuietDelayMsLocked())
-            : Self.settleIntervalsMs[step]
+        let delayMs = settleFramesRemaining == Self.stillRepeats
+            ? Self.stillDelayMs
+            : Int((1000.0 / Double(queueFps)).rounded(.up))
         settleArmed = true
         ensureSettleTimerLocked().schedule(deadline: .now() + .milliseconds(delayMs), leeway: .milliseconds(5))
     }
@@ -591,12 +595,8 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         inPostStopPhase = false
         transport.setPostStopSettle(false)
         dropRetriesRemaining = Self.maxDropRetries
-        if isMotion {
-            settleFramesRemaining = Self.settleIntervalsMs.count
-            scheduleNextSettleLocked()
-        } else {
-            disarmSettleTimerLocked()
-        }
+        settleFramesRemaining = Self.stillRepeats
+        scheduleNextSettleLocked()
         let keyframe = forceKeyFrame || forceNextKeyframe
         forceNextKeyframe = false
         pushFrameLocked(image, timestampNs: timestampNs, forceKeyFrame: keyframe)
