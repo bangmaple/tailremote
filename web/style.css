@@ -2242,3 +2242,152 @@ body.touch-mode dialog:focus-visible {
   z-index: 100;
   background: #09090b;
 }
+
+/* AI control: the marker, the bar and the question. */
+#aiMarker {
+  position: absolute;
+  z-index: 1;
+  left: -12px;
+  top: -12px;
+  width: 24px;
+  height: 24px;
+  border: 2px solid #fafafa;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px #09090b, inset 0 0 0 2px #09090b;
+  pointer-events: none;
+}
+#aiBar {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(480px, calc(100% - 16px));
+  padding: 6px 6px 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  touch-action: manipulation;
+}
+body.touch-mode #aiBar {
+  top: max(8px, env(safe-area-inset-top));
+  bottom: auto;
+}
+body.ai-bar:not(.touch-mode) #transferStack {
+  bottom: calc(80px + env(safe-area-inset-bottom));
+}
+#aiBar svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#aiBar .aiInfo {
+  flex: 1;
+  min-width: 0;
+}
+#aiBar .aiName,
+#aiBar .aiStep {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#aiBar .aiName {
+  font-size: 14px;
+  font-weight: 600;
+}
+#aiBar .aiStep {
+  font-size: 13px;
+  color: var(--faint);
+}
+#aiBar button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 10px;
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--line);
+}
+/* dialog sets its own dark colours; this one follows the page's theme. */
+#aiDialog {
+  --ink: inherit;
+  --faint: inherit;
+  --line: inherit;
+  --accent: inherit;
+  color-scheme: inherit;
+  top: 50%;
+  bottom: auto;
+  transform: translate(-50%, -50%);
+  width: min(368px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--ink);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.4);
+  animation: none;
+  outline: none;
+  overflow-wrap: anywhere;
+}
+body.touch-mode #aiDialog {
+  top: 50%;
+  bottom: auto;
+}
+#aiDialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+#aiDialog h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+#aiDialog p {
+  white-space: pre-wrap;
+  color: var(--faint);
+}
+#aiDialog .aiActions {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+#aiDialog button {
+  flex: 1;
+  min-height: 44px;
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+#aiDialog button:hover:not(:disabled) {
+  background: var(--line);
+}
+@media (max-width: 420px) {
+  #aiBar {
+    flex-wrap: wrap;
+  }
+  #aiBar .aiInfo {
+    flex-basis: calc(100% - 28px);
+  }
+  #aiBar button {
+    flex: 1;
+  }
+}
+/* The sheet is a dialog, but on a light surface it needs the page's dark ink. */
+:root[data-theme='light'] #barSheet {
+  --ink: inherit;
+  --faint: inherit;
+  --line: inherit;
+  color-scheme: light;
+}

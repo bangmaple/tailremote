@@ -1,4 +1,4 @@
-export const I18N_VERSION = 'b27703f210f3';
+export const I18N_VERSION = '801e9864c6b5';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -101,6 +101,19 @@ const EN_DICT = {
   "bar.touchMode": "Touch mode",
   "bar.sendFiles": "Send files",
   "bar.agents": "AI agents",
+  "bar.aiControl": "AI control",
+  "aiControl.pause": "Pause",
+  "aiControl.resume": "Resume",
+  "aiControl.stop": "Stop",
+  "aiControl.allow": "Allow",
+  "aiControl.deny": "Deny",
+  "aiControl.waiting": "Waiting for you",
+  "aiControl.yielding": "Paused while you use the computer",
+  "aiControl.paused": "Paused",
+  "aiControl.sessionTitle": "Allow AI control?",
+  "aiControl.sessionText": "{name} ({address}) wants to use this computer.",
+  "aiControl.askTitle": "{name} asks for permission",
+  "aiControl.failed": "That did not work. Try again.",
   "bar.typeClipboard": "Type clipboard text",
   "bar.clipboardEmpty": "The clipboard has no text.",
   "bar.lock": "Lock screen",
