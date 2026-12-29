@@ -54,6 +54,9 @@ static int change(tr_jb_t *jb, const tailhttp_req_t *req, const char *home, cons
         if (slash && !strcmp(slash, "/stop")) {
             status = tr_agents_term_stop(id);
             if (status == 200) fprintf(stderr, "[agents] %s stopped session %s\n", req->peer_ip, id);
+        } else if (slash && !strcmp(slash, "/show")) {
+            status = tr_agents_term_show(id);
+            if (status == 200) fprintf(stderr, "[agents] %s showed session %s on this screen\n", req->peer_ip, id);
         } else if (slash && !strcmp(slash, "/message")) {
             status = tr_agents_term_message(id, tr_jv_str(tr_jv_get(body, "text"), ""));
         } else if (slash && !strcmp(slash, "/terminal")) {

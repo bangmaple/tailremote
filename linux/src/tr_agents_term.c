@@ -238,6 +238,20 @@ int tr_agents_term_message(const char *id, const char *text) {
     return status == 200 ? tr_agents_term_input(id, "\r") : status;
 }
 
+/* Opens a terminal window on this computer's screen, attached to the same tmux session. */
+int tr_agents_term_show(const char *id) {
+    char t[48];
+    if (!target(id, t)) return 400;
+    if (!tr_agents_term_exists(id)) return 404;
+    /* Its own scope, so that restarting the host does not close the window; --no-block returns at once. */
+    char *argv[] = {"systemd-run", "--user", "--collect", "--quiet", "--no-block", "--",
+                    "ptyxis", "--new-window", "--", "tmux", "-u", "-L", "tailremote", "attach", "-t", t, NULL};
+    char *other[] = {"systemd-run", "--user", "--collect", "--quiet", "--no-block", "--",
+                     "xdg-terminal-exec", "tmux", "-u", "-L", "tailremote", "attach", "-t", t, NULL};
+    bool ptyxis = access("/usr/bin/ptyxis", X_OK) == 0;
+    return run(ptyxis ? argv : other, NULL, 0) ? 200 : 500;
+}
+
 int tr_agents_term_resize(const char *id, int cols, int rows) {
     char t[48], x[16], y[16];
     if (!target(id, t) || cols < 20 || cols > 400 || rows < 5 || rows > 200) return 400;

@@ -97,3 +97,7 @@ dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16
   --accent-soft: rgba(59, 130, 246, 0.14);
   --accent-ink: #1d4ed8;
 }
+
+#voiceState { margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--line, #27272a); white-space: pre-wrap; }
+[aria-pressed='true'] { background: #3b82f6; color: #fff; }
+#keys { flex-wrap: wrap; }

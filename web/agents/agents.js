@@ -1,3 +1,5 @@
+import { createVoice } from './voice.js';
+
 const NAMES = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
 const STATUS = { busy: 'Working', idle: 'Waiting', closed: 'Closed' };
 
@@ -65,7 +67,7 @@ export function messageView(message) {
   return view;
 }
 
-const KEYS = { esc: '\x1b', tab: '\t', backtab: '\x1b[Z', up: '\x1b[A', down: '\x1b[B', interrupt: '\x03', enter: '\r' };
+const KEYS = { left: '\x1b[D', right: '\x1b[C', esc: '\x1b', tab: '\t', backtab: '\x1b[Z', up: '\x1b[A', down: '\x1b[B', interrupt: '\x03', enter: '\r' };
 
 /** Redraws the whole screen from one host snapshot. */
 export function frame({ screen, x, y }) {
@@ -145,7 +147,7 @@ function start() {
       if (attached !== id) return;
       say(error.message);
     }
-    if (attached === id) timer = setTimeout(() => poll(id), document.hidden ? 3000 : 400);
+    if (attached === id) timer = setTimeout(() => poll(id), document.hidden ? 3000 : 200);
   }
 
   function detach() {
@@ -163,7 +165,12 @@ function start() {
     if (!term) {
       term = new window.Terminal({ fontSize: 12, scrollback: 0, theme: { background: '#09090b' } });
       term.open($('screen'));
-      term.onData((input) => send({ input }));
+      term.onData((input) => {
+        // The Ctrl key of the row applies to the next letter.
+        const ctrl = $('ctrl').getAttribute('aria-pressed') === 'true' && /^[a-z]$/i.test(input);
+        $('ctrl').setAttribute('aria-pressed', 'false');
+        send({ input: ctrl ? String.fromCharCode(input.toUpperCase().charCodeAt(0) - 64) : input });
+      });
       new ResizeObserver(() => { if (attached) fit(); }).observe($('screen'));
     }
     term.reset();
@@ -205,6 +212,12 @@ function start() {
     if (loaded) {
       const problems = failed.join(' ');
       $('listState').textContent = problems || (sessions.length ? 'No match' : 'No conversations');
+      if (/Turned off/.test(problems)) {
+        const link = element('a', '', 'Open settings');
+        link.href = '/settings/';
+        link.target = '_blank';
+        $('listState').append(' ', link);
+      }
       $('listState').hidden = !problems && groups.length > 0;
     }
   }
@@ -237,6 +250,7 @@ function start() {
     $('folder').textContent = found ? [found.host && new URL(found.host).hostname, found.cwd].filter(Boolean).join(' · ') : '';
     $('terminal').hidden = !found;
     $('terminal').textContent = attached ? 'Chat' : found?.terminal ? 'Terminal' : 'Resume';
+    $('mic').hidden = !found?.terminal || found.agent !== 'claude';
     $('stop').hidden = !found?.terminal;
     $('composer').hidden = !found?.terminal || found.agent !== 'claude' || Boolean(attached);
     if (found && !attached && found.agent !== 'claude') $('terminal').textContent = 'Terminal';
@@ -305,6 +319,7 @@ function start() {
   }
 
   async function open() {
+    if (current !== location.hash.slice(1)) stopVoice();
     detach();
     current = location.hash.slice(1);
     generation++;
@@ -325,6 +340,46 @@ function start() {
       return;
     }
     if (current && await loadMessages(true)) $('scroll').scrollTop = $('scroll').scrollHeight;
+  }
+
+  const voice = createVoice({
+    language: () => $('language').value,
+    say: (text, cancellable) => {
+      $('voiceState').textContent = cancellable ? `${text} (tap to cancel)` : text;
+      $('voiceState').hidden = !text;
+    },
+    send: (text) => api(current, 'message', { text }),
+    poll: async () => {
+      const id = current;
+      const [{ messages }, { screen }] = await Promise.all([api(id, 'messages?before=0'), api(id, 'terminal')]);
+      return { messages, screen };
+    },
+  });
+  function stopVoice() {
+    voice.stop();
+    $('mic').setAttribute('aria-pressed', 'false');
+    $('voiceState').hidden = true;
+  }
+  $('mic').onclick = () => {
+    if (voice.on) { stopVoice(); return; }
+    if (!voice.supported) {
+      $('voiceState').textContent = "This browser has no speech recognition. Use the keyboard's dictation key.";
+      $('voiceState').hidden = false;
+      return;
+    }
+    $('mic').setAttribute('aria-pressed', 'true');
+    voice.start();
+  };
+  $('voiceState').onclick = () => voice.cancel();
+  $('language').value = localStorage.getItem('tr.voiceLanguage') || (navigator.language.startsWith('vi') ? 'vi-VN' : 'en-US');
+  $('language').onchange = () => { localStorage.setItem('tr.voiceLanguage', $('language').value); stopVoice(); };
+  // Inside a remote session the back arrow closes the layer instead of leaving the session.
+  if (window.parent !== window) {
+    document.querySelector('#list a.iconButton').onclick = (event) => {
+      event.preventDefault();
+      stopVoice();
+      window.parent.postMessage('agents-close', location.origin);
+    };
   }
 
   $('terminal').onclick = async () => {
@@ -409,6 +464,9 @@ function start() {
   $('keys').onclick = (event) => {
     const key = event.target.dataset.key;
     if (key) send({ input: KEYS[key] });
+    if (event.target.id === 'ctrl') event.target.setAttribute('aria-pressed', String(event.target.getAttribute('aria-pressed') !== 'true'));
+    if (event.target.id === 'onHost') api(attached, 'show', {}).then(() => say('Opened on the computer.')).catch((error) => say(error.message));
+    else term.focus();
   };
 
   $('reload').onclick = () => { loadList(); if (current && !attached) open(); };

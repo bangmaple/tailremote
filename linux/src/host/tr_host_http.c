@@ -692,9 +692,10 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
     if (settings_page || strcmp(req->path, "/agents") == 0 || strcmp(req->path, "/agents/") == 0) {
         char page[PATH_MAX];
         snprintf(page, sizeof(page), "%s/%s/index.html", host->web_dir, settings_page ? "settings" : "agents");
-        if (tailhttp_send_file(conn, page, "text/html; charset=utf-8",
-                               "Cache-Control: no-cache\r\nX-Frame-Options: DENY\r\n"
-                               "Content-Security-Policy: frame-ancestors 'none'\r\n") != 0) {
+        /* The viewer of this host shows the agents page in a frame; no other site may. */
+        if (tailhttp_send_file(conn, page, "text/html; charset=utf-8", settings_page
+                ? "Cache-Control: no-cache\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\n"
+                : "Cache-Control: no-cache\r\nX-Frame-Options: SAMEORIGIN\r\nContent-Security-Policy: frame-ancestors 'self'\r\n") != 0) {
             tailhttp_send_error(conn, 404, "Not found", NULL, false);
         }
         return;

@@ -34,4 +34,5 @@ int tr_agents_term_input(const char *id, const char *text);
 /* A chat message, then Enter. 409 while the agent asks something: Enter would answer it. */
 int tr_agents_term_message(const char *id, const char *text);
 int tr_agents_term_resize(const char *id, int cols, int rows);
+int tr_agents_term_show(const char *id);
 int tr_agents_term_stop(const char *id);

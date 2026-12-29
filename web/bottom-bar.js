@@ -300,11 +300,31 @@ export function installBottomBar({
     }
   }
 
+  /** A layer over the picture, so the session stays connected behind it. */
+  function openAgents() {
+    close();
+    const layer = document.createElement('iframe');
+    layer.id = 'agentsLayer';
+    layer.src = '/agents/';
+    layer.allow = 'microphone';
+    layer.title = t('bar.agents');
+    const onMessage = (event) => {
+      if (event.source !== layer.contentWindow || event.origin !== location.origin || event.data !== 'agents-close') return;
+      window.removeEventListener('message', onMessage);
+      layer.remove();
+    };
+    window.addEventListener('message', onMessage);
+    document.body.append(layer);
+    layer.focus();
+  }
+
   /** Only hosts that allow it, and only from the tailnet, answer with 200. */
   async function addAgentsRow() {
     const response = await fetch('/api/agents', { headers: { 'X-TailRemote': '1' } }).catch(() => null);
-    if (response?.ok && opened === 'more' && !sheet.querySelector('[data-row=agents]')) {
-      row('bot', t('bar.agents'), () => location.assign('/agents/'));
+    // Switched off, the row still shows: the layer says how to turn it on.
+    const off = response?.status === 403 && /Turned off/.test(await response.clone().text());
+    if ((response?.ok || off) && opened === 'more' && !sheet.querySelector('[data-row=agents]')) {
+      row('bot', t('bar.agents'), openAgents);
       sheet.lastElementChild.dataset.row = 'agents';
     }
   }

@@ -37,9 +37,12 @@
       <header>
         <a class="iconButton" id="toList" href="#" aria-label="Back to the list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 19-7-7 7-7M19 12H5"/></svg></a>
         <div><h2 id="title"></h2><p id="folder"></p></div>
+        <button id="mic" class="textButton" type="button" aria-pressed="false" hidden>Voice</button>
+        <select id="language" aria-label="Voice language"><option value="vi-VN">VI</option><option value="en-US">EN</option></select>
         <button id="terminal" class="textButton" type="button" hidden>Terminal</button>
         <button id="stop" class="textButton" type="button" hidden>Stop</button>
       </header>
+      <p id="voiceState" role="status" hidden></p>
       <div id="scroll">
         <button id="older" type="button" hidden>Load older</button>
         <p id="chatState" role="status">Choose a conversation</p>
@@ -57,10 +60,14 @@
           <button type="button" data-key="esc">Esc</button>
           <button type="button" data-key="tab">Tab</button>
           <button type="button" data-key="backtab">⇧Tab</button>
+          <button type="button" id="ctrl" aria-pressed="false">Ctrl</button>
+          <button type="button" data-key="left" aria-label="Left">←</button>
+          <button type="button" data-key="right" aria-label="Right">→</button>
           <button type="button" data-key="up" aria-label="Up">↑</button>
           <button type="button" data-key="down" aria-label="Down">↓</button>
           <button type="button" data-key="interrupt">Ctrl C</button>
           <button type="button" data-key="enter">Enter</button>
+          <button type="button" id="onHost">Show on host</button>
         </div>
       </section>
     </main>
