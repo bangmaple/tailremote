@@ -4,7 +4,7 @@ use futures::channel::mpsc::UnboundedSender;
 use serde_json::json;
 use std::net::{ToSocketAddrs, UdpSocket};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use str0m::change::SdpAnswer;
@@ -93,6 +93,22 @@ pub struct Ai {
     pub session: mpsc::Sender<String>,
     /// Set when the host takes input.
     pub open: Arc<AtomicBool>,
+    pub backlog: Arc<Backlog>,
+}
+
+/// Video that arrived and is not decoded yet: until it is, the newest picture shows the past.
+#[derive(Default)]
+pub struct Backlog {
+    /// Packets may wait in the socket.
+    pub unread: AtomicBool,
+    /// Frames handed to the decoder and not finished.
+    pub frames: AtomicUsize,
+}
+
+impl Backlog {
+    pub fn is_empty(&self) -> bool {
+        !self.unread.load(Ordering::SeqCst) && self.frames.load(Ordering::SeqCst) == 0
+    }
 }
 
 /// Keyframes arrive as a burst that overflows the default 768 KB buffer while a frame decodes.
@@ -313,8 +329,13 @@ pub fn session(
                             if let Some(s) = speaker.as_mut() {
                                 s.push(&m.data);
                             }
-                        } else if video.send((m.data.to_vec(), m.contiguous)).is_err() {
-                            return Err("video decoder stopped".into());
+                        } else {
+                            if let Some(ai) = ai {
+                                ai.backlog.frames.fetch_add(1, Ordering::SeqCst);
+                            }
+                            if video.send((m.data.to_vec(), m.contiguous)).is_err() {
+                                return Err("video decoder stopped".into());
+                            }
                         }
                     }
                     Event::ChannelData(d) if d.binary => {
@@ -352,6 +373,9 @@ pub fn session(
         let waited = Instant::now();
         let received = socket.recv_from(&mut buf);
         late = late.max(waited.elapsed().saturating_sub(wait));
+        if let Some(ai) = ai {
+            ai.backlog.unread.store(received.is_ok(), Ordering::SeqCst);
+        }
         if since.elapsed() > Duration::from_secs(5) {
             if late > Duration::from_millis(3) {
                 eprintln!("input: waited up to {} ms too long", late.as_millis());
