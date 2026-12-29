@@ -80,6 +80,15 @@ Or, if you prefer the traditional way:
 
 <br />
 
+## Install the viewer as a web app
+
+Open the host's `https://` address on the device, then:
+
+- iPhone or iPad: Safari, **Share**, **Add to Home Screen**.
+- Android, or Chrome and Edge on a computer: browser menu, **Install app**.
+
+The web app is served by the host, so there is nothing else to publish: updating the host updates it.
+
 ## How It Compares
 
 <div align="center">

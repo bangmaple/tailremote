@@ -2,9 +2,11 @@
 
 #include <fcntl.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifdef TAILREMOTE_HAS_LIBEI
@@ -214,6 +216,43 @@ static bool resolve_caps_mods(const tr_xkb_t *xkb, uint32_t evdev, uint32_t cp,
     return ok;
 }
 
+/* A character the layout lacks (composed Vietnamese from a phone) is entered as Ctrl+Shift+U, hex, Space.
+ * Mutter takes no EIS text events. shortcut: needs IBus (GNOME's default); apps that ignore it get nothing. */
+static int send_as_unicode(tr_portal_session_t *ps, struct ei_device *device, uint32_t cp) {
+    if (cp < 0xa0u || cp > 0x10ffffu) return -1;
+    char hex[9];
+    snprintf(hex, sizeof(hex), "%x ", cp);
+    uint32_t codes[8];
+    size_t n = strlen(hex);
+    for (size_t i = 0; i < n; ++i) {
+        tr_xkb_char_key_t key = {0};
+        uint32_t digit = (unsigned char)hex[i];
+        if (!tr_xkb_lookup_char(&ps->eis_xkb, digit, &key) || key.group != ps->eis_xkb.active_group || key.mods_mask)
+            return -1;
+        codes[i] = key.evdev_keycode;
+    }
+    bool held[8];
+    for (size_t i = 0; i < 8; ++i) {
+        uint32_t key = modifier_keys[i];
+        held[i] = (ps->eis_keys[key / 64] & (1ULL << (key % 64))) != 0;
+        if (held[i]) send_key(ps, device, key, false);
+    }
+    /* IBus handles keys asynchronously and reorders what follows too closely. */
+    const struct timespec settle = {0, 80 * 1000 * 1000};
+    static const uint32_t start[] = {29, 42, 22}; /* Ctrl, Shift, U */
+    for (size_t i = 0; i < 3; ++i) send_key(ps, device, start[i], true);
+    for (size_t i = 3; i-- > 0;) send_key(ps, device, start[i], false);
+    nanosleep(&settle, NULL);
+    for (size_t i = 0; i < n; ++i) {
+        send_key(ps, device, codes[i], true);
+        send_key(ps, device, codes[i], false);
+    }
+    nanosleep(&settle, NULL);
+    for (size_t i = 0; i < 8; ++i)
+        if (held[i]) send_key(ps, device, modifier_keys[i], true);
+    return 0;
+}
+
 static int send_keysym(tr_portal_session_t *ps, struct ei_device *device, uint32_t sym) {
     tr_xkb_t *xkb = &ps->eis_xkb;
     tr_xkb_char_key_t mapped = {0};
@@ -226,8 +265,9 @@ static int send_keysym(tr_portal_session_t *ps, struct ei_device *device, uint32
     } else {
         if (!xkb->keymap || !xkb->api.has_reverse_lookup) return -1;
         cp = xkb->api.keysym_to_utf32(sym);
-        if (!cp || !tr_xkb_lookup_char(xkb, cp, &mapped) || mapped.group != xkb->active_group)
-            return -1;
+        if (!cp) return -1;
+        if (!tr_xkb_lookup_char(xkb, cp, &mapped) || mapped.group != xkb->active_group)
+            return send_as_unicode(ps, device, cp);
     }
     uint32_t mods = mapped.mods_mask;
     if (!is_control && cp != '\n' && cp != '\r' && cp != '\t' && xkb->state) {

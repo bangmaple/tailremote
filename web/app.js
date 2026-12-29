@@ -66,7 +66,8 @@ function startViewer() {
   const debugCodec = codecQuery === 'h264' ? 'H264' : codecQuery === 'h265' ? 'H265' : 'auto';
   document.body.classList.add('view-mode');
   if (window.tailremoteDefaults?.theme) document.documentElement.dataset.theme = window.tailremoteDefaults.theme;
-  if (isIOSWebKit()) {
+  // "Type with this phone's Telex/VNI" keeps the text field, so the phone composes.
+  if (isIOSWebKit() && !window.tailremoteDefaults?.phoneIme) {
     // A password field keeps iOS input methods out, so that only the host composes text.
     const secure = document.createElement('input');
     for (const { name, value } of $('softKeyboard').attributes) secure.setAttribute(name, value);
