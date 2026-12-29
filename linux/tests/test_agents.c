@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
@@ -115,6 +116,47 @@ static void test_window(const char *path) {
     assert(tr_agents_term_message(home, B, "two\nlines") == 200 && window_got(window, "^[[200~two") && window_got(window, "lines^[[201~^M"));
     assert(tr_agents_term_message(home, B, "/clear") == 400 && tr_agents_term_message(home, B, "a\x1b[201~") == 400);
     assert(tr_agents_term_message(home, B, "a\x03") == 400 && tr_agents_term_message(home, B, "a\u0085") == 400);
+    /* Its screen, with colours, while the window still gets everything; keys go to it. */
+    window_got(window, NULL);
+    struct winsize size = {.ws_row = 24, .ws_col = 80};
+    assert(ioctl(window, TIOCSWINSZ, &size) == 0);
+    tr_jb_t look;
+    bool drawn = false;
+    for (int i = 0; i < 20 && !drawn; ++i) {
+        tr_jb_init(&look, 256);
+        assert(tr_agents_term_screen(&look, home, B) == 200);
+        tr_jv_t *view = take(&look);
+        drawn = strstr(field(view, "screen"), "k^[") != NULL && tr_jv_i64(tr_jv_get(view, "cols"), 0) == 80;
+        tr_json_free(view);
+        if (!drawn) assert(tr_agents_term_input(home, B, "k\x1b") == 200);
+        usleep(100000);
+    }
+    assert(drawn && window_got(window, "k^["));
+    usleep(300000);
+    assert(ioctl(window, TIOCGWINSZ, &size) == 0 && size.ws_row == 24 && !tr_agents_term_exists(B));
+    assert(tr_agents_term_input(home, B, "a\x1a") == 400);
+    /* The agent runs on when the mirror is killed, also while the window is one row shorter. */
+    size.ws_col = 90;
+    assert(ioctl(window, TIOCSWINSZ, &size) == 0);
+    tr_jb_init(&look, 256);
+    assert(tr_agents_term_screen(&look, home, B) == 200);
+    tr_json_free(take(&look));
+    for (int i = 0; i < 200 && size.ws_row == 24; ++i) {
+        usleep(2000);
+        assert(ioctl(window, TIOCGWINSZ, &size) == 0);
+    }
+    assert(size.ws_row == 23);
+    char *const end[] = {"tmux", "-L", "tailremote-mirror", "kill-server", NULL};
+    pid_t killer = fork();
+    if (!killer) {
+        execvp(end[0], end);
+        _exit(127);
+    }
+    assert(waitpid(killer, NULL, 0) == killer);
+    usleep(300000);
+    assert(ioctl(window, TIOCGWINSZ, &size) == 0 && size.ws_row == 24 && size.ws_col == 90);
+    window_got(window, NULL);
+    assert(tr_agents_term_input(home, B, "after") == 200 && window_got(window, "after"));
     char *big = malloc(50001);
     memset(big, 'x', 50000);
     big[50000] = '\0';
@@ -188,11 +230,11 @@ static void test_terminal(void) {
     assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, home, id) == 200 && tr_agents_valid_id(id));
     assert(tr_agents_term_exists(id));
     assert(tr_agents_term_resize(id, 120, 40) == 200 && tr_agents_term_resize(id, 1, 1) == 400);
-    assert(tr_agents_term_input(id, "Ti\xe1\xba\xbfng $(id);\r") == 200);
+    assert(tr_agents_term_input(home, id, "Ti\xe1\xba\xbfng $(id);\r") == 200);
     usleep(500000);
     tr_jb_t jb;
     tr_jb_init(&jb, 256);
-    assert(tr_agents_term_screen(&jb, id) == 200);
+    assert(tr_agents_term_screen(&jb, home, id) == 200);
     tr_jv_t *v = take(&jb);
     const char *screen = tr_jv_str(tr_jv_get(v, "screen"), "");
     assert(strstr(screen, "--session-id") && strstr(screen, "Ti\xe1\xba\xbfng $(id);"));
@@ -200,15 +242,15 @@ static void test_terminal(void) {
     tr_json_free(v);
     static char paste[40001];
     memset(paste, 'a', 40000);
-    assert(tr_agents_term_input(id, paste) == 200);
+    assert(tr_agents_term_input(home, id, paste) == 200);
     assert(tr_agents_term_message(home, id, "hello\x1b") == 400);
     assert(tr_agents_term_message(home, id, " !id") == 400 && tr_agents_term_message(home, id, "/permissions") == 400);
     assert(tr_agents_term_message(home, id, "chat line") == 200);
-    assert(tr_agents_term_input(id, "Esc to cancel\r") == 200);
+    assert(tr_agents_term_input(home, id, "Esc to cancel\r") == 200);
     usleep(300000);
     assert(tr_agents_term_message(home, id, "yes") == 409);
     assert(tr_agents_term_resize(id, 20, 40) == 200);
-    assert(tr_agents_term_input(id, "\rpadpadpadpadpadEsc to cancel\r") == 200);
+    assert(tr_agents_term_input(home, id, "\rpadpadpadpadpadEsc to cancel\r") == 200);
     usleep(300000);
     assert(tr_agents_term_message(home, id, "yes") == 409);
     test_window(path);
@@ -216,7 +258,7 @@ static void test_terminal(void) {
     assert(tr_agents_term_start(home, path, "claude", ".claude-work", B, home, again) == 200 && !strcmp(again, B));
     usleep(300000);
     tr_jb_init(&jb, 256);
-    assert(tr_agents_term_screen(&jb, B) == 200);
+    assert(tr_agents_term_screen(&jb, home, B) == 200);
     v = take(&jb);
     assert(strstr(tr_jv_str(tr_jv_get(v, "screen"), ""), "args --resume " B));
     assert(strstr(tr_jv_str(tr_jv_get(v, "screen"), ""), "profile " ) && strstr(tr_jv_str(tr_jv_get(v, "screen"), ""), "-work"));
@@ -240,7 +282,9 @@ static void test_terminal(void) {
     assert(tr_agents_term_stop(id) == 200 && !tr_agents_term_exists(id) && tr_agents_term_stop(id) == 404);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    /* The mirror runs this program again. */
+    if (argc == 3 && !strcmp(argv[1], TR_AGENTS_MIRROR)) return tr_agents_mirror(atoi(argv[2]));
     assert(mkdtemp(home));
     const char *dirs[] = {".claude", ".claude/projects", ".claude/projects/p", ".claude/sessions", ".claude-work",
                           ".claude-mem", ".claude-mem/projects", "bin"};

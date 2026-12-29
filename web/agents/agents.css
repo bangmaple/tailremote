@@ -116,8 +116,24 @@ input, select, textarea { min-height: 44px; padding: 0 12px; border: 1px solid v
 .message { min-width: 0; }
 .message.user { justify-self: end; max-width: 88%; padding: 8px 12px; border-radius: 14px; background: var(--raised); }
 .message .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rich { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.rich > * { min-width: 0; }
+.rich p, .rich blockquote, .item > div { white-space: pre-wrap; }
+.rich h3 { margin-top: 8px; font-size: 17px; }
+.rich code, .rich pre { border-radius: 6px; background: var(--raised); font: 14px/1.5 ui-monospace, Menlo, monospace; }
+.rich code { padding: 1px 4px; }
+.rich pre { margin: 0; padding: 12px; overflow-x: auto; }
+.rich a { color: var(--accent-ink); }
+.rich blockquote { margin: 0; padding-left: 12px; border-left: 1px solid var(--line-strong); color: var(--faint); }
+.rich hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--line); }
+.item { display: flex; gap: 8px; }
+.item > div { min-width: 0; }
+.mark { flex: none; min-width: 12px; color: var(--faint); }
+.table { overflow-x: auto; }
+.rich table { border-collapse: collapse; font-size: 14px; }
+.rich th, .rich td { min-width: 80px; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 .message .meta { color: var(--faint); font-size: 14px; }
-.message .text + .meta { margin-top: 4px; }
+.message :is(.text, .rich) + .meta { margin-top: 4px; }
 #composer { display: flex; flex: none; flex-wrap: wrap; align-items: end; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--line); }
 #message { flex: 1; min-width: 0; max-height: 160px; padding: 8px 12px; field-sizing: content; resize: none; }
 #askHint, #sendState { width: 100%; color: var(--faint); font-size: 14px; }
@@ -126,7 +142,7 @@ input, select, textarea { min-height: 44px; padding: 0 12px; border: 1px solid v
 /* The terminal */
 #term { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 #termState { padding: 8px 16px; color: var(--faint); font-size: 14px; }
-#screen { flex: 1; min-height: 0; overflow: hidden; padding: 8px; }
+#screen { flex: 1; min-height: 0; overflow: auto; padding: 8px; }
 #keys { display: grid; flex: none; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; padding: 8px; border-top: 1px solid var(--line); }
 #keys button { display: grid; place-items: center; padding: 0 4px; font-size: 14px; white-space: nowrap; }
 

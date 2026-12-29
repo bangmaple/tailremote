@@ -1,3 +1,4 @@
+#include "tr_agents.h"
 #include "cli/tr_cli.h"
 #include "tr_capture.h"
 #include "tr_encoder.h"
@@ -703,6 +704,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "--render-preview") == 0) {
         return cmd_panel(argc - 1, argv + 1);
+    }
+    if (strcmp(argv[1], TR_AGENTS_MIRROR) == 0) {
+        return argc == 3 ? tr_agents_mirror(atoi(argv[2])) : 2;
     }
     if (strcmp(argv[1], "up") == 0) {
         return cmd_up(argc - 2, argv + 2);

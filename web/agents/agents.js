@@ -78,10 +78,81 @@ function when(value) {
   return date.toLocaleString(undefined, day ? { timeStyle: 'short' } : { month: 'short', day: 'numeric' });
 }
 
+/** `code`, **bold** and [name](https://...) inside one line. */
+function inline(node, text) {
+  for (const part of text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^[\]\n]+\]\(https?:\/\/[^\s)]+\))/)) {
+    const link = /^\[(.+)\]\((https?:.+)\)$/.exec(part);
+    if (link) {
+      const anchor = element('a', '', link[1]);
+      anchor.href = link[2];
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      node.append(anchor);
+    } else if (/^`.+`$/.test(part)) node.append(element('code', '', part.slice(1, -1)));
+    else if (/^\*\*.+\*\*$/.test(part)) node.append(inline(element('strong'), part.slice(2, -2)));
+    else if (part) node.append(part);
+  }
+  return node;
+}
+
+/** The Markdown that agents write: headings, lists, tables, quotes and code. Anything else stays as it is. */
+export function markdown(node, text) {
+  const lines = text.split('\n');
+  const cells = (line) => line.trim().replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim());
+  let open = null; // the paragraph or list that the next line may continue
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    const heading = /^#{1,6}\s+(.+)/.exec(line);
+    const item = /^(\s*)([-*+]|\d+[.)])\s+(.*)/.exec(line);
+    if (fence) {
+      const code = [];
+      while (++i < lines.length && !lines[i].trim().startsWith(fence)) code.push(lines[i]);
+      node.append(element('pre', '', code.join('\n')));
+      open = null;
+    } else if (heading) {
+      node.append(inline(element('h3'), heading[1]));
+      open = null;
+    } else if (line.trim().startsWith('|') && /^(?=.*-)[\s|:-]*$/.test(lines[i + 1] || '')) {
+      const table = element('table');
+      const row = (tag, value) => {
+        const tr = element('tr');
+        tr.append(...cells(value).map((cell) => inline(element(tag), cell)));
+        table.append(tr);
+      };
+      row('th', line);
+      for (i++; lines[i + 1]?.trim().startsWith('|'); i++) row('td', lines[i + 1]);
+      const box = element('div', 'table');
+      box.append(table);
+      node.append(box);
+      open = null;
+    } else if (item) {
+      const view = element('div', 'item');
+      view.style.paddingLeft = `${Math.min(4, Math.floor(item[1].length / 2)) * 16}px`;
+      view.append(element('span', 'mark', /\d/.test(item[2]) ? item[2] : '\u2022'), inline(element('div'), item[3]));
+      node.append(view);
+      open = view.lastChild;
+    } else if (!line.trim()) {
+      open = null;
+    } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      node.append(element('hr'));
+      open = null;
+    } else if (open) {
+      open.append('\n');
+      inline(open, line.trim());
+    } else {
+      const quote = /^>\s?(.*)/.exec(line);
+      open = element(quote ? 'blockquote' : 'p');
+      node.append(inline(open, quote ? quote[1] : line));
+    }
+  }
+  return node;
+}
+
 /** Agent text is untrusted, so it only ever becomes text. */
 export function messageView(message) {
   const view = element('article', `message ${message.role === 'user' ? 'user' : 'agent'}`);
-  if (message.text) view.append(element('div', 'text', message.text));
+  if (message.text) view.append(message.role === 'user' ? element('div', 'text', message.text) : markdown(element('div', 'rich'), message.text));
   const counts = new Map();
   for (const tool of message.tools || []) counts.set(tool, (counts.get(tool) || 0) + 1);
   const tools = [...counts].map(([tool, n]) => (n > 1 ? `${tool} ${n} times` : tool)).join(', ');
@@ -137,6 +208,8 @@ function start() {
   const others = () => parseHosts(localStorage.getItem('tr.agentHosts') || '', location.origin);
   const lookup = (key) => sessions.find((item) => keyOf(item) === key) || (started && keyOf(started) === key ? started : null);
   const session = () => lookup(current);
+  /** Runs in a window of its own on the computer. */
+  const elsewhere = (item) => Boolean(item) && !item.terminal && item.status !== 'closed';
   const hostOf = (key) => key.split('@')[1] || '';
   const place = ({ host, cwd }) => (host ? `${new URL(host).hostname.split('.')[0]}: ` : '') + shortFolder(cwd);
   /** Calls a session route on the computer that has the session. */
@@ -163,6 +236,10 @@ function start() {
     pen.font = `${term.options.fontSize}px monospace`;
     const box = $('screen').getBoundingClientRect();
     if (!box.width) return;
+    // The size of an agent's own window belongs to that window.
+    if (elsewhere(lookup(attached))) { last = ''; return; }
+    term.options.fontSize = 12;
+    pen.font = `${term.options.fontSize}px monospace`;
     const cols = Math.max(20, Math.min(400, Math.floor(box.width / pen.measureText('W').width)));
     const rows = Math.max(5, Math.min(200, Math.floor(box.height / (term.options.fontSize * 1.25))));
     term.resize(cols, rows);
@@ -171,19 +248,36 @@ function start() {
   }
 
   async function poll(id) {
+    const hidden = document.hidden || minimized;
+    // Each look keeps the copy of an agent's own window going, which costs the agent a little time.
+    if (hidden && elsewhere(lookup(id))) {
+      timer = setTimeout(() => poll(id), 500);
+      return;
+    }
     try {
       await queue;
       const state = await api(id, 'terminal');
       if (attached !== id) return;
       const next = frame(state);
+      const own = elsewhere(lookup(id));
+      const first = !last;
+      if (own) {
+        // As large as fits, but readable: a wide window is moved with the finger.
+        const size = Math.max(9, Math.min(14, Math.floor(($('screen').clientWidth - 16) / state.cols / 0.602)));
+        if (term.options.fontSize !== size) term.options.fontSize = size;
+        if (term.cols !== state.cols || term.rows !== state.rows) term.resize(state.cols, state.rows);
+      }
       if (next !== last) term.write(next);
       last = next;
+      // The prompt and the status line are at the bottom.
+      if (own && first) requestAnimationFrame(() => { $('screen').scrollTop = $('screen').scrollHeight; });
       say('');
     } catch (error) {
       if (attached !== id) return;
-      say(error.message);
+      const old = hostOf(id) && error.message === 'Not found.' && elsewhere(lookup(id));
+      say(old ? 'Update TailRemote on that computer to see this terminal.' : error.message);
     }
-    if (attached === id) timer = setTimeout(() => poll(id), document.hidden || minimized ? 3000 : 200);
+    if (attached === id) timer = setTimeout(() => poll(id), hidden ? 3000 : 200);
   }
 
   function detach() {
@@ -313,15 +407,14 @@ function start() {
     $('more').hidden = !found;
     // Only Claude's messages can be read, so the others have just the terminal.
     // A running one that is open in another window goes on there; its messages show here and go to that window.
-    const elsewhere = Boolean(found) && !found.terminal && found.status !== 'closed';
-    $('terminal').hidden = !found || elsewhere || (Boolean(attached) && found.agent !== 'claude');
-    $('terminal').textContent = attached ? 'Chat' : found?.terminal ? 'Terminal' : 'Resume';
-    $('composer').hidden = !(found?.terminal || elsewhere) || found.agent !== 'claude' || Boolean(attached);
+    const away = elsewhere(found);
+    $('terminal').hidden = !found || (Boolean(attached) && found.agent !== 'claude');
+    $('terminal').textContent = attached ? 'Chat' : found?.terminal || away ? 'Terminal' : 'Resume';
+    $('composer').hidden = !(found?.terminal || away) || found.agent !== 'claude' || Boolean(attached);
     $('chatStatus').textContent = found ? STATUS[found.status] || '' : '';
     $('chatStatus').className = found?.status || '';
-    $('mic').hidden = elsewhere;
-    const hint = found?.status !== 'waiting' ? (elsewhere ? 'Goes to the open window on the computer, together with anything already typed there.' : '') : elsewhere ? 'The agent is asking a question. Answer it on the computer.'
-      : 'The agent is asking a question. Open Terminal to answer it.';
+    $('mic').hidden = away;
+    const hint = found?.status !== 'waiting' ? (away ? 'Goes to the open window on the computer, together with anything already typed there.' : '') : 'The agent is asking a question. Open Terminal to answer it.';
     if ($('askHint').textContent !== hint) $('askHint').textContent = hint;
   }
 
@@ -597,7 +690,7 @@ function start() {
       if (latest) latest.terminal = true;
       if (current === key) attach(key);
     };
-    if (found.terminal) { attach(key); return; }
+    if (found.terminal || elsewhere(found)) { attach(key); return; }
     $('terminal').disabled = true;
     await resume().catch((error) => ask({ title: 'Could not resume', text: error.message, action: 'OK', run: () => {} }));
     $('terminal').disabled = false;
@@ -671,6 +764,18 @@ function start() {
     else button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
     term.focus();
   };
+
+  // xterm takes every drag for itself, so a window wider than the phone would not move.
+  let finger = null;
+  $('screen').addEventListener('touchstart', ({ touches }) => { finger = touches.length === 1 ? touches[0] : null; }, { capture: true, passive: true });
+  $('screen').addEventListener('touchmove', (event) => {
+    const [touch] = event.touches;
+    if (!finger || event.touches.length > 1 || !elsewhere(lookup(attached))) return;
+    $('screen').scrollBy(finger.clientX - touch.clientX, finger.clientY - touch.clientY);
+    finger = touch;
+    event.preventDefault();
+    event.stopPropagation();
+  }, { capture: true, passive: false });
 
   $('turnOn').onclick = async () => {
     $('turnOn').disabled = true;

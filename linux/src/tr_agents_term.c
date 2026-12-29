@@ -149,32 +149,7 @@ int tr_agents_term_start(const char *home, const char *path, const char *agent, 
     return run(argv, NULL, 0) ? 200 : 500;
 }
 
-int tr_agents_term_screen(tr_jb_t *jb, const char *id) {
-    char t[48], size[96];
-    if (!target(id, t)) return 400;
-    char *where[] = {TMUX, "display-message", "-p", "-t", t, "#{cursor_x} #{cursor_y} #{pane_width} #{pane_height}",
-                     NULL};
-    char *capture[] = {TMUX, "capture-pane", "-p", "-e", "-t", t, NULL};
-    int x, y, cols, rows;
-    char *screen = malloc(SCREEN_MAX);
-    if (!screen) return 500;
-    if (!run(where, size, sizeof(size)) || sscanf(size, "%d %d %d %d", &x, &y, &cols, &rows) != 4 ||
-        !run(capture, screen, SCREEN_MAX)) {
-        free(screen);
-        return 404;
-    }
-    tr_jb_obj_begin(jb);
-    tr_jb_kv_str(jb, "screen", screen);
-    tr_jb_kv_int(jb, "x", x);
-    tr_jb_kv_int(jb, "y", y);
-    tr_jb_kv_int(jb, "cols", cols);
-    tr_jb_kv_int(jb, "rows", rows);
-    tr_jb_obj_end(jb);
-    free(screen);
-    return 200;
-}
-
-int tr_agents_term_input(const char *id, const char *text) {
+static int input_tmux(const char *id, const char *text) {
     char t[48], arg[INPUT_CHUNK + 2];
     if (!target(id, t)) return 400;
     size_t len = text ? strlen(text) : 0;
@@ -281,6 +256,9 @@ static int borrow_terminal(pid_t agent) {
     return found;
 }
 
+/* Two texts at once would mix in the agent's input. */
+static pthread_mutex_t g_typing = PTHREAD_MUTEX_INITIALIZER;
+
 static bool type(int terminal, const char *text) {
     /* Small pieces, each when there is room: the terminal may be a blocking one and the agent may read nothing. */
     for (size_t len = strlen(text); len;) {
@@ -338,21 +316,99 @@ static int send_message(const char *home, const char *id, const char *text) {
     }
     /* Only Claude Code's questions are recognised, so Enter could answer one of another agent. */
     int status = !run(which, agent, sizeof(agent)) ? 404 : strcmp(agent, "claude\n") ? 403 : asking(id);
-    if (status == 200) status = tr_agents_term_input(id, paste);
+    if (status == 200) status = input_tmux(id, paste);
     free(paste);
     if (status != 200) return status;
     usleep(200000);
     status = asking(id);
-    return status == 200 ? tr_agents_term_input(id, "\r") : status;
+    return status == 200 ? input_tmux(id, "\r") : status;
 }
 
 int tr_agents_term_message(const char *home, const char *id, const char *text) {
-    /* Two messages at once would mix in the agent's input. */
-    static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_lock(&one);
+    pthread_mutex_lock(&g_typing);
     int status = send_message(home, id, text);
-    pthread_mutex_unlock(&one);
+    pthread_mutex_unlock(&g_typing);
     return status;
+}
+
+int tr_agents_term_input(const char *home, const char *id, const char *text) {
+    if (!tr_agents_valid_id(id) || !text || !text[0] || strlen(text) > INPUT_MAX) return 400;
+    if (tr_agents_term_exists(id)) return input_tmux(id, text);
+    /* Ctrl Z would suspend the agent, and only its own window could wake it. */
+    if (strchr(text, '\x1a')) return 400;
+    pid_t agent = tr_agents_live(home, id, NULL);
+    if (!agent) return 404;
+    pthread_mutex_lock(&g_typing);
+    int terminal = borrow_terminal(agent);
+    int status = terminal >= 0 && type(terminal, text) ? 200 : 500;
+    if (terminal >= 0) close(terminal);
+    pthread_mutex_unlock(&g_typing);
+    return status;
+}
+
+/* A server of its own: a mirror is no terminal that can be listed, resumed or stopped. */
+#define MIRROR "tmux", "-u", "-L", "tailremote-mirror", "-f", "/dev/null"
+
+static bool take_screen(tr_jb_t *jb, const char *socket, char *t) {
+    /* The dot tells a mirror that someone looks. */
+    bool mirror = strcmp(socket, "tailremote") != 0;
+    char size[96];
+    char *where[] = {"tmux", "-u", "-L", (char *)socket, "-f", "/dev/null", "display-message", "-p", "-t", t,
+                     "#{cursor_x} #{cursor_y} #{pane_width} #{pane_height}", mirror ? ";" : NULL, "send-keys", "-t", t, "-l", ".", NULL};
+    char *capture[] = {"tmux", "-u", "-L", (char *)socket, "-f", "/dev/null", "capture-pane", "-p", "-e", "-t", t, NULL};
+    int x, y, cols, rows;
+    char *screen = malloc(SCREEN_MAX);
+    bool ok = screen && run(where, size, sizeof(size)) && sscanf(size, "%d %d %d %d", &x, &y, &cols, &rows) == 4 &&
+              run(capture, screen, SCREEN_MAX);
+    if (ok) {
+        tr_jb_obj_begin(jb);
+        tr_jb_kv_str(jb, "screen", screen);
+        tr_jb_kv_int(jb, "x", x);
+        tr_jb_kv_int(jb, "y", y);
+        tr_jb_kv_int(jb, "cols", cols);
+        tr_jb_kv_int(jb, "rows", rows);
+        tr_jb_obj_end(jb);
+    }
+    free(screen);
+    return ok;
+}
+
+int tr_agents_term_screen(tr_jb_t *jb, const char *home, const char *id) {
+    char t[64], name[56], program[64], path[64], pid[16], x[16], y[16], now[48];
+    if (!target(id, t)) return 400;
+    if (take_screen(jb, "tailremote", t)) return 200;
+    pid_t agent = tr_agents_live(home, id, NULL);
+    if (!agent) return 404;
+    snprintf(path, sizeof(path), "/proc/%d/fd/1", (int)agent);
+    struct winsize size = {0};
+    int window = open(path, O_RDONLY | O_NOCTTY | O_CLOEXEC);
+    bool known = window >= 0 && ioctl(window, TIOCGWINSZ, &size) == 0 && size.ws_col && size.ws_row;
+    if (window >= 0) close(window);
+    if (!known) return 500;
+    /* This very program, also after an update has replaced its file. */
+    snprintf(program, sizeof(program), "/proc/%d/exe", (int)getpid());
+    /* With the pid: the conversation may since have moved to another process. */
+    snprintf(name, sizeof(name), "%s-%d", id, (int)agent);
+    snprintf(t, sizeof(t), "=%s:", name);
+    snprintf(pid, sizeof(pid), "%d", (int)agent);
+    snprintf(x, sizeof(x), "%d", size.ws_col);
+    snprintf(y, sizeof(y), "%d", size.ws_row);
+    /* display-message also succeeds for a session that tmux does not have. */
+    char *has[] = {MIRROR, "has-session", "-t", t, NULL};
+    char *measure[] = {MIRROR, "display-message", "-p", "-t", t, "#{pane_width} #{pane_height}", NULL};
+    int cols = 0, rows = 0;
+    if (!run(has, NULL, 0) || !run(measure, now, sizeof(now)) || sscanf(now, "%d %d", &cols, &rows) != 2) {
+        char *start[] = {MIRROR, "new-session", "-d", "-s", name, "-x", x, "-y", y, program, TR_AGENTS_MIRROR, pid,
+                         ";", "set-option", "-g", "status", "off", NULL};
+        run(start, NULL, 0);
+        /* The agent draws everything again first. */
+        usleep(500000);
+    } else if (cols != size.ws_col || (rows != size.ws_row && rows != size.ws_row + 1)) {
+        /* One row less is the mirror's own nudge. */
+        char *fit[] = {MIRROR, "resize-window", "-t", t, "-x", x, "-y", y, NULL};
+        run(fit, NULL, 0);
+    }
+    return take_screen(jb, "tailremote-mirror", t) ? 200 : 500;
 }
 
 /* Opens a terminal window on this computer's screen, attached to the same tmux session. */

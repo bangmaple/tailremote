@@ -7,6 +7,8 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+#define TR_AGENTS_MIRROR "--agents-mirror"
+
 /* Reads the AI agents and their saved sessions below a home folder. Never writes there.
  * Each writer adds one JSON value to jb. */
 void tr_agents_write_list(tr_jb_t *jb, const char *home, const char *path);
@@ -36,10 +38,13 @@ int tr_agents_term_start(const char *home, const char *path, const char *agent, 
 bool tr_agents_term_exists(const char *id);
 /* One line per terminal: id, agent, start time and folder, tab separated. */
 void tr_agents_term_list(char *out, size_t cap);
-/* Adds {"screen","x","y","cols","rows"}; `screen` keeps the colour escapes. */
-int tr_agents_term_screen(tr_jb_t *jb, const char *id);
+/* Adds {"screen","x","y","cols","rows"}; `screen` keeps the colour escapes. An agent in a window of its own is
+ * mirrored while someone looks; 500 = that window cannot be read. */
+int tr_agents_term_screen(tr_jb_t *jb, const char *home, const char *id);
 /* `text` is what a terminal would send: keys, pastes and control bytes. */
-int tr_agents_term_input(const char *id, const char *text);
+int tr_agents_term_input(const char *home, const char *id, const char *text);
+/* The process behind that mirror: prints what `pid` writes to its terminal, until nobody looks. */
+int tr_agents_mirror(pid_t pid);
 /* A chat message, then Enter. 409 while the agent asks something: Enter would answer it.
  * An agent outside these terminals gets it in its own window; 500 = that window cannot be reached. */
 int tr_agents_term_message(const char *home, const char *id, const char *text);

@@ -70,7 +70,7 @@ static int change(tr_jb_t *jb, const tailhttp_req_t *req, const char *home, cons
             int cols = (int)tr_jv_i64(tr_jv_get(body, "cols"), 0), rows = (int)tr_jv_i64(tr_jv_get(body, "rows"), 0);
             const char *input = tr_jv_str(tr_jv_get(body, "input"), "");
             status = cols || rows ? tr_agents_term_resize(id, cols, rows) : 200;
-            if (status == 200 && *input) status = tr_agents_term_input(id, input);
+            if (status == 200 && *input) status = tr_agents_term_input(home, id, input);
         }
         if (status == 200) {
             tr_jb_obj_begin(jb);
@@ -136,7 +136,7 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
         } else if (slash && !strcmp(slash, "/terminal")) {
             char name[64] = "";
             if ((size_t)(slash - id) < sizeof(name)) memcpy(name, id, (size_t)(slash - id));
-            status = tr_agents_term_screen(&jb, name);
+            status = tr_agents_term_screen(&jb, home, name);
         }
     }
     if (status == 200) {
@@ -152,7 +152,7 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
                         : status == 409 ? (strstr(req->path, "/message") ? "The agent is asking a question. Answer it in its terminal."
                                                                         : strstr(req->path, "/delete") ? "This conversation is running. Stop it first."
                                                                         : "This session is open in another program.")
-                        : status == 500 ? (strstr(req->path, "/message") ? "This agent's window cannot be reached from here."
+                        : status == 500 ? (strstr(req->path, "/message") || strstr(req->path, "/terminal") ? "This agent's window cannot be reached from here."
                                            : strstr(req->path, "/delete") ? "Could not move it to the trash."
                                            : strstr(req->path, "/rename") ? "Could not save the title."
                                                                           : "Could not start the terminal.")

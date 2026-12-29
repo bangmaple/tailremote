@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { groupSessions, mergeTools, messageView, keyOf, parseHosts, cleanReply } from '../web/agents/agents.js';
+import { groupSessions, mergeTools, messageView, keyOf, parseHosts, cleanReply, markdown } from '../web/agents/agents.js';
 
 const now = new Date(2026, 0, 10, 12).getTime();
 const at = (days) => now / 1000 - days * 86400;
@@ -28,21 +28,46 @@ test('joins agent messages that only used tools', () => {
   assert.deepEqual(tool.tools, ['Bash']);
 });
 
-test('messageView only ever sets text', () => {
-  const made = [];
+function fakeDocument(made = []) {
+
   globalThis.document = {
     createElement: (tag) => {
-      const node = { tag, children: [], append(...c) { this.children.push(...c); } };
+      const node = { tag, style: {}, children: [], get lastChild() { return this.children.at(-1); }, append(...c) { this.children.push(...c); } };
       Object.defineProperty(node, 'innerHTML', { set() { throw new Error('innerHTML used'); } });
       made.push(node);
       return node;
     },
   };
+  return made;
+}
+
+test('messageView only ever sets text', () => {
+  const made = fakeDocument();
   try {
     messageView({ role: 'assistant', text: '<img onerror=x>', tools: ['Bash'], time: '' });
   } finally { delete globalThis.document; }
-  assert.equal(made[1].textContent, '<img onerror=x>');
-  assert.equal(made[2].textContent, 'Used Bash');
+  assert.deepEqual(made.find(({ tag }) => tag === 'p').children, ['<img onerror=x>']);
+  assert.equal(made.at(-1).textContent, 'Used Bash');
+  assert.ok(!made.some(({ tag }) => tag === 'img'));
+});
+
+test('formats the Markdown of agents', () => {
+  const made = fakeDocument();
+  const flat = (node) => (typeof node === 'string' ? node : [node.tag, node.textContent || node.children.map(flat)]);
+  try {
+    const node = { children: [], append(...c) { this.children.push(...c); } };
+    markdown(node, '# Title\n\nUse `a*b` and **bold**\nnext\n- one\n2. [x](https://a.b/c) [y](javascript:z)\n```js\n# <b>\n```\n| a | b |\n|---|---|\n| 1 | 2 |\n---\n```\nopen');
+    assert.deepEqual(node.children.map(flat), [
+      ['h3', ['Title']],
+      ['p', ['Use ', ['code', 'a*b'], ' and ', ['strong', ['bold']], '\n', 'next']],
+      ['div', [['span', '\u2022'], ['div', ['one']]]],
+      ['div', [['span', '2.'], ['div', [['a', 'x'], ' [y](javascript:z)']]]],
+      ['pre', '# <b>'],
+      ['div', [['table', [['tr', [['th', ['a']], ['th', ['b']]]], ['tr', [['td', ['1']], ['td', ['2']]]]]]]],
+      ['hr', []], ['pre', 'open'],
+    ]);
+    assert.equal(made.find(({ tag }) => tag === 'a').href, 'https://a.b/c');
+  } finally { delete globalThis.document; }
 });
 
 test('keeps only https addresses of other computers, and names their sessions', () => {
