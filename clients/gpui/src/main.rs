@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod ai;
 mod api;
 #[cfg(target_os = "macos")]
 mod camera;
@@ -27,6 +28,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use api::{Api, Entry};
 use clipboard::Clip;
@@ -38,13 +40,21 @@ const DEFAULT_HOST: &str = match option_env!("TAILREMOTE_HOST") {
     None => "https://host.example.ts.net:7443",
 };
 const BAR: f32 = 32.0;
+/// A dialog ignores clicks this long, so one aimed at the remote computer cannot answer it.
+const ARM: Duration = Duration::from_millis(500);
 
-/// Where a window point lands in the video (0..=65535 each way), letterboxed like object-fit: contain.
-fn to_video(point: (f32, f32), origin_y: f32, area: (f32, f32), video: (f32, f32)) -> (u16, u16) {
+/// The video's place (left, top, width, height) in the window, letterboxed like object-fit: contain.
+fn picture_rect(origin_y: f32, area: (f32, f32), video: (f32, f32)) -> (f32, f32, f32, f32) {
     let scale = (area.0 / video.0).min(area.1 / video.1);
     let (w, h) = (video.0 * scale, video.1 * scale);
-    let x = (point.0 - (area.0 - w) / 2.0) / w;
-    let y = (point.1 - origin_y - (area.1 - h) / 2.0) / h;
+    ((area.0 - w) / 2.0, origin_y + (area.1 - h) / 2.0, w, h)
+}
+
+/// Where a window point lands in the video (0..=65535 each way).
+fn to_video(point: (f32, f32), origin_y: f32, area: (f32, f32), video: (f32, f32)) -> (u16, u16) {
+    let (left, top, w, h) = picture_rect(origin_y, area, video);
+    let x = (point.0 - left) / w;
+    let y = (point.1 - top) / h;
     let u = |v: f32| (v.clamp(0.0, 1.0) * 65535.0) as u16;
     (u(x), u(y))
 }
@@ -111,6 +121,12 @@ struct View {
     files: Option<Files>,
     bar_shown: bool,
     seq: u32,
+    /// Mouse buttons the host was told are down, one bit each.
+    pressed: u8,
+    ai: ai::State,
+    /// The open dialog's id and when it appeared.
+    asked: Option<(String, Instant)>,
+    ai_wake: mpsc::Sender<()>,
 }
 
 impl View {
@@ -144,6 +160,20 @@ impl View {
         #[cfg(target_os = "macos")]
         os::capture_keyboard(tx.clone(), ui.clone(), clip.clone(), local_keys.clone(), held.clone(), game.clone());
         clipboard::clipboard_sync(api.clone(), ui.clone(), clip_rx, active.clone());
+        let pads: Arc<AtomicBool> = Default::default();
+        let (mut states, ai_wake) = ai::watch(api.clone(), pads);
+        cx.spawn(async move |this, cx| {
+            while let Some(state) = states.next().await {
+                let ok = this.update(cx, |view, cx| {
+                    view.set_ai(state);
+                    cx.notify();
+                });
+                if ok.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -204,6 +234,10 @@ impl View {
             files: None,
             bar_shown: false,
             seq: 0,
+            pressed: 0,
+            ai: Default::default(),
+            asked: None,
+            ai_wake,
         }
     }
 
@@ -254,9 +288,55 @@ impl View {
         }
     }
 
-    /// The Files panel needs the pointer, so game mode waits while it is open.
+    /// The Files panel and a dialog need the pointer, so game mode waits while one is open.
     fn sync_game(&self) {
-        self.game.sync(self.files.is_none() && os::in_front(), &self.tx);
+        self.game.sync(self.files.is_none() && self.asked.is_none() && os::in_front(), &self.tx);
+    }
+
+    fn sync_local_keys(&self) {
+        self.local_keys.store(self.files.is_some() || self.asked.is_some(), Ordering::Relaxed);
+    }
+
+    /// A dialog takes the keyboard, so the host is first told to let go of every key.
+    fn set_ai(&mut self, state: ai::State) {
+        let id = state.dialog().map(|d| d.id);
+        self.ai = state;
+        if id.as_ref() == self.asked.as_ref().map(|a| &a.0) {
+            return;
+        }
+        if id.is_some() {
+            self.held.release(&self.tx);
+            #[cfg(not(target_os = "macos"))]
+            self.keys.release();
+        }
+        self.asked = id.map(|id| (id, Instant::now()));
+        self.sync_local_keys();
+        self.sync_game();
+    }
+
+    /// `POST /api/ai`, off the window's thread.
+    fn tell_ai(&self, body: serde_json::Value) {
+        let (api, ui, wake) = (self.api.clone(), self.ui.clone(), self.ai_wake.clone());
+        std::thread::spawn(move || {
+            if let Err(e) = api.post_json("/api/ai", &body) {
+                let _ = ui.unbounded_send(Ui::Status(format!("AI control: {e}")));
+            }
+            let _ = wake.send(());
+        });
+    }
+
+    fn answer(&self, what: &str) {
+        if let Some((id, since)) = &self.asked {
+            if since.elapsed() >= ARM {
+                self.tell_ai(serde_json::json!({ "do": what, "id": id }));
+            }
+        }
+    }
+
+    /// Height of the rows above the picture: the toolbar, then the AI bar.
+    fn top(&self, window: &Window) -> f32 {
+        let toolbar = if window.is_fullscreen() { 0.0 } else { BAR };
+        toolbar + if self.ai.session.is_some() { BAR } else { 0.0 }
     }
 
     fn toggle_files(&mut self) {
@@ -267,7 +347,7 @@ impl View {
             self.open(0, home);
             self.open(1, String::new());
         }
-        self.local_keys.store(self.files.is_some(), Ordering::Relaxed);
+        self.sync_local_keys();
         self.sync_game();
         self.held.release(&self.tx);
     }
@@ -327,7 +407,7 @@ impl View {
         let (width, height) = self.picture?;
         let video = (width as f32, height as f32);
         let size = window.viewport_size();
-        let top = if window.is_fullscreen() { 0.0 } else { BAR };
+        let top = self.top(window);
         let area = (f32::from(size.width), f32::from(size.height) - top);
         let (x, y) = to_video((f32::from(position.x), f32::from(position.y)), top, area, video);
         self.seq = self.seq.wrapping_add(1).max(1);
@@ -350,6 +430,15 @@ impl View {
             MouseButton::Right => 2,
             _ => return,
         };
+        // A release that was never pressed on the picture ends a click on a bar or dialog.
+        let bit = 1 << number;
+        if op == 0x02 {
+            self.pressed |= bit;
+        } else if self.pressed & bit == 0 {
+            return;
+        } else {
+            self.pressed &= !bit;
+        }
         if let Some(msg) = self.pointer(op, Some(number), position, m, window) {
             let _ = self.tx.send(ToNet::Input(msg));
         }
@@ -503,6 +592,66 @@ impl View {
     }
 }
 
+impl View {
+    fn ai_bar(&self, session: &ai::Session, cx: &mut Context<Self>) -> Div {
+        let (label, what) = session.pause();
+        div()
+            .h(px(BAR))
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .bg(rgb(0x3b2f14))
+            .child(div().flex_none().max_w(px(240.)).truncate().font_weight(FontWeight::SEMIBOLD).child(format!("AI: {}", session.name)))
+            .child(div().flex_1().min_w_0().truncate().child(session.line()))
+            .when(session.state != "waiting", |bar| {
+                bar.child(button("ai-pause", label).on_click(cx.listener(move |this, _, _, _| this.tell_ai(serde_json::json!({ "do": what })))))
+            })
+            .child(button("ai-stop", "Stop").on_click(cx.listener(|this, _, _, _| this.tell_ai(serde_json::json!({ "do": "stop" })))))
+    }
+
+    /// The marker of the AI's current step, then the dialog over everything below the bars.
+    fn ai_overlay(&self, mut root: Div, window: &Window, cx: &mut Context<Self>) -> Div {
+        let top = self.top(window);
+        let at = self.ai.session.as_ref().and_then(|s| s.at);
+        if let (Some(at), Some((width, height)), None) = (at, self.picture, &self.files) {
+            let size = window.viewport_size();
+            let area = (f32::from(size.width), f32::from(size.height) - top);
+            let (left, above, w, h) = picture_rect(top, area, (width as f32, height as f32));
+            let marker = div().size(px(20.)).rounded_full().border_2().border_color(rgb(0xffb020)).bg(rgba(0xffb02040));
+            root = root.child(div().absolute().left(px(left + at.0 * w - 10.)).top(px(above + at.1 * h - 10.)).child(marker));
+        }
+        let Some(dialog) = self.ai.dialog() else { return root };
+        // The buttons take no keyboard focus, so no key answers this.
+        let card = div()
+            .w(px(420.))
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(rgba(0xffffff26))
+            .bg(rgb(0x2a2a2e))
+            .shadow_lg()
+            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(dialog.title))
+            .child(div().w_full().line_clamp(10).child(dialog.text))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(button("ai-deny", "Deny").on_click(cx.listener(|this, _, _, _| this.answer("deny"))))
+                    .child(button("ai-allow", "Allow").on_click(cx.listener(|this, _, _, _| this.answer("allow")))),
+            );
+        let scrim = div().absolute().top(px(top)).bottom_0().left_0().right_0().flex().items_center().justify_center().bg(rgba(0x00000080));
+        root.child(scrim.occlude().child(card))
+    }
+}
+
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The activation observer does not run for the window's first focus.
@@ -518,7 +667,8 @@ impl Render for View {
                 this.button(0x02, e.button, e.position, e.modifiers, window)
             }))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
-                let y = f32::from(e.position.y);
+                // In full screen the toolbar appears below the AI bar.
+                let y = f32::from(e.position.y) - if window.is_fullscreen() { this.top(window) } else { 0.0 };
                 let show = window.is_fullscreen() && (y < 3.0 || (this.bar_shown && y < BAR));
                 if show != this.bar_shown {
                     this.bar_shown = show;
@@ -564,7 +714,7 @@ impl Render for View {
             // The picture's view fills the window below the toolbar.
             let parent = unsafe { view.superview() };
             if let Some(bounds) = parent.map(|p| p.bounds()) {
-                let top = if full { 0.0 } else { BAR as f64 };
+                let top = self.top(window) as f64;
                 let mut frame = bounds;
                 frame.size.height -= top;
                 view.setFrame(frame);
@@ -578,25 +728,37 @@ impl Render for View {
             root = root
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                    this.keys.down(e);
+                    // Under a dialog only this program's own shortcuts work.
+                    if this.asked.is_none() {
+                        this.keys.down(e);
+                    } else {
+                        this.keys.shortcut(e);
+                    }
                     cx.stop_propagation();
                 }))
-                .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, _, _| this.keys.modifiers(e)));
+                .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, _, _| {
+                    if this.asked.is_none() {
+                        this.keys.modifiers(e);
+                    }
+                }));
         } else {
             root = root.track_focus(&self.focus).on_key_down(cx.listener(|this, e: &KeyDownEvent, _, _| {
                 this.keys.shortcut(e);
             }));
         }
+        let ai_bar = self.ai.session.as_ref().map(|s| self.ai_bar(s, cx));
         if self.files.is_some() {
-            return root
+            let root = root
                 .bg(rgb(0x17181b))
                 .child(self.bar(cx))
+                .children(ai_bar)
                 .child(div().flex_1().min_h_0().w_full().flex().child(self.pane(0, cx)).child(self.pane(1, cx)));
+            return self.ai_overlay(root, window, cx);
         }
         if !full {
             root = root.child(self.bar(cx));
         }
-        root = root.child(video);
+        root = root.children(ai_bar).child(video);
         let now = [
             self.game.on(),
             self.switches.mic.load(Ordering::Relaxed),
@@ -642,13 +804,14 @@ impl Render for View {
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("TailRemote"))
                         .child(div().text_color(rgb(0xb8b8bd)).child(*text)),
                 );
-            let top = if full { 12. } else { BAR + 12. };
+            let top = self.top(window) + 12.;
             root = root.child(div().absolute().top(px(top)).right(px(12.)).child(card));
         }
         if full && self.bar_shown {
-            root = root.child(div().absolute().top_0().left_0().w_full().child(self.bar(cx)));
+            let below = self.top(window);
+            root = root.child(div().absolute().top(px(below)).left_0().w_full().occlude().child(self.bar(cx)));
         }
-        root
+        self.ai_overlay(root, window, cx)
     }
 }
 
@@ -672,7 +835,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::to_video;
+    use super::{picture_rect, to_video};
 
     #[test]
     fn letterbox() {
@@ -680,5 +843,7 @@ mod tests {
         assert_eq!(to_video((200.0, 32.0), 32.0, (2000.0, 1000.0), (1920.0, 1200.0)), (0, 0));
         assert_eq!(to_video((1800.0, 1032.0), 32.0, (2000.0, 1000.0), (1920.0, 1200.0)), (65535, 65535));
         assert_eq!(to_video((0.0, 0.0), 32.0, (2000.0, 1000.0), (1920.0, 1200.0)), (0, 0));
+        // The AI's marker goes where the pointer mapping reads that point.
+        assert_eq!(picture_rect(32.0, (2000.0, 1000.0), (1920.0, 1200.0)), (200.0, 32.0, 1600.0, 1000.0));
     }
 }
