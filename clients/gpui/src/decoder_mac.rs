@@ -1,7 +1,10 @@
 //! H.265 decode through VideoToolbox.
 
 use objc2_core_foundation::CFRetained;
-use objc2_core_video::CVPixelBuffer;
+use objc2_core_video::{
+    CVPixelBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetWidth,
+    CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+};
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use str0m::RtcConfig;
@@ -15,6 +18,36 @@ pub fn offer(config: RtcConfig) -> RtcConfig {
 /// A decoded picture. CVPixelBuffer is reference counted and safe to hand between threads.
 pub struct Frame(pub CFRetained<CVPixelBuffer>);
 unsafe impl Send for Frame {}
+
+impl Frame {
+    /// Width, height and the pixels as red, green, blue. The picture is full-range BT.709 in two planes.
+    pub fn rgb(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let buffer: &CVPixelBuffer = &self.0;
+        // SAFETY: the planes are read only while the buffer is locked, and only inside their rows and heights.
+        unsafe {
+            if CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly) != 0 {
+                return None;
+            }
+            let (width, height) = (CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer));
+            let luma = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) as *const u8;
+            let chroma = CVPixelBufferGetBaseAddressOfPlane(buffer, 1) as *const u8;
+            let (luma_row, chroma_row) = (CVPixelBufferGetBytesPerRowOfPlane(buffer, 0), CVPixelBufferGetBytesPerRowOfPlane(buffer, 1));
+            let mut out = Vec::with_capacity(width * height * 3);
+            if !luma.is_null() && !chroma.is_null() {
+                for row in 0..height {
+                    for x in 0..width {
+                        let y = (*luma.add(row * luma_row + x) as i32) * 256 + 128;
+                        let pair = chroma.add(row / 2 * chroma_row + (x & !1));
+                        let (u, v) = (*pair as i32 - 128, *pair.add(1) as i32 - 128);
+                        out.extend([y + 403 * v, y - 48 * u - 120 * v, y + 475 * u].map(|c| (c >> 8).clamp(0, 255) as u8));
+                    }
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly);
+            (out.len() == width * height * 3).then_some((width as u32, height as u32, out))
+        }
+    }
+}
 
 pub(crate) type CFRef = *const c_void;
 

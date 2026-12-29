@@ -67,7 +67,7 @@ pub fn start(api: Api, tx: mpsc::Sender<ToNet>, rx: mpsc::Receiver<ToNet>, ui: U
                 let _ = ui.unbounded_send(Ui::Status(s));
             };
             status("Connecting…".into());
-            match session(&api, &input_tx, &rx, &ui, &switches) {
+            match session(&api, &input_tx, &rx, &ui, &switches, None) {
                 Ok(()) => {
                     // Another client took this slot. Reconnecting by itself would ping-pong.
                     status("Session taken over. Click Reconnect.".into());
@@ -81,6 +81,18 @@ pub fn start(api: Api, tx: mpsc::Sender<ToNet>, rx: mpsc::Receiver<ToNet>, ui: U
             }
         }
     });
+}
+
+/// What makes a session an AI's: it sees the video and nothing else.
+pub struct Ai {
+    pub agent: String,
+    pub client_id: String,
+    /// Takes the video in place of the window's decoder.
+    pub video: mpsc::SyncSender<(Vec<u8>, bool)>,
+    /// Gets the host's id of the session.
+    pub session: mpsc::Sender<String>,
+    /// Set when the host takes input.
+    pub open: Arc<AtomicBool>,
 }
 
 /// Keyframes arrive as a burst that overflows the default 768 KB buffer while a frame decodes.
@@ -166,7 +178,14 @@ fn client_id() -> String {
     format!("gpui-{}-{:.24}", std::env::consts::OS, name.trim())
 }
 
-fn session(api: &Api, input_tx: &mpsc::Sender<ToNet>, rx: &mpsc::Receiver<ToNet>, ui: &UnboundedSender<Ui>, switches: &Switches) -> Result<()> {
+pub fn session(
+    api: &Api,
+    input_tx: &mpsc::Sender<ToNet>,
+    rx: &mpsc::Receiver<ToNet>,
+    ui: &UnboundedSender<Ui>,
+    switches: &Switches,
+    ai: Option<&Ai>,
+) -> Result<()> {
     let info = api.get_json("/api/status")?;
     let linux = info["platform"] == "linux";
     let display = info["displays"]
@@ -190,7 +209,9 @@ fn session(api: &Api, input_tx: &mpsc::Sender<ToNet>, rx: &mpsc::Receiver<ToNet>
     rtc.add_local_candidate(Candidate::host(local, "udp")?);
     let mut changes = rtc.sdp_api();
     changes.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
-    changes.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None);
+    if ai.is_none() {
+        changes.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None);
+    }
     let input = changes.add_channel_with_config(ChannelConfig { label: "input".into(), ..Default::default() });
     let mouse = changes.add_channel_with_config(ChannelConfig {
         label: "mouse".into(),
@@ -208,23 +229,38 @@ fn session(api: &Api, input_tx: &mpsc::Sender<ToNet>, rx: &mpsc::Receiver<ToNet>
     let camera = changes.add_channel_with_config(ChannelConfig { label: "camera".into(), ..Default::default() });
     let (offer, pending) = changes.apply().ok_or("no offer")?;
 
-    let answer = api.post_json(
-        "/api/offer",
-        &json!({
-            "sdp": offer.to_sdp_string(), "displayID": display, "fps": 60, "maxBitrateMbps": 50, "minBitrateMbps": 20,
-            "audio": true, "redirectAudio": true, "showCursor": false, "switchDirection": false,
-            "clientId": client_id(), "codec": decoder::CODEC,
-        }),
-    )?;
+    let mut body = json!({
+        "sdp": offer.to_sdp_string(), "displayID": display, "fps": 60, "maxBitrateMbps": 50, "minBitrateMbps": 20,
+        "audio": true, "redirectAudio": true, "showCursor": false, "switchDirection": false,
+        "clientId": client_id(), "codec": decoder::CODEC,
+    });
+    if let Some(ai) = ai {
+        // A few pictures a second are enough to look at, and the AI has no pointer of its own to draw.
+        for (key, value) in [("agent", json!(ai.agent)), ("clientId", json!(ai.client_id)), ("fps", json!(10)),
+            ("minBitrateMbps", json!(4)), ("audio", json!(false)), ("redirectAudio", json!(false)), ("showCursor", json!(true))]
+        {
+            body[key] = value;
+        }
+    }
+    let answer = api.post_json("/api/offer", &body)?;
     let sdp = answer["sdp"].as_str().ok_or_else(|| answer["error"].to_string())?;
     rtc.sdp_api().accept_answer(pending, SdpAnswer::from_sdp_string(sdp)?)?;
+    if let Some(ai) = ai {
+        let _ = ai.session.send(answer["sessionID"].as_str().ok_or("the host named no session")?.into());
+    }
 
     // Decoding has its own thread: a frame must never hold up keys, mouse or packets.
-    let (video, frames_in) = mpsc::sync_channel(4);
-    let (decoded_ui, ask) = (ui.clone(), input_tx.clone());
-    let screen = switches.screen.clone();
-    std::thread::spawn(move || decode_video(frames_in, screen, decoded_ui, ask));
-    let mut speaker = Speaker::new(switches.muted.clone());
+    let video = match ai {
+        Some(ai) => ai.video.clone(),
+        None => {
+            let (video, frames_in) = mpsc::sync_channel(4);
+            let (decoded_ui, ask) = (ui.clone(), input_tx.clone());
+            let screen = switches.screen.clone();
+            std::thread::spawn(move || decode_video(frames_in, screen, decoded_ui, ask));
+            video
+        }
+    };
+    let mut speaker = if ai.is_some() { None } else { Speaker::new(switches.muted.clone()) };
     let mut buf = vec![0u8; 2000];
     let mut heard = Instant::now();
     // Every 5 s: the latest the 1 ms wait for packets came back.
@@ -266,7 +302,12 @@ fn session(api: &Api, input_tx: &mpsc::Sender<ToNet>, rx: &mpsc::Receiver<ToNet>
             Output::Event(event) => {
                 match event {
                     Event::IceConnectionStateChange(IceConnectionState::Disconnected) => return Err("connection lost".into()),
-                    Event::ChannelOpen(id, _) if id == input => open = true,
+                    Event::ChannelOpen(id, _) if id == input => {
+                        open = true;
+                        if let Some(ai) = ai {
+                            ai.open.store(true, Ordering::Relaxed);
+                        }
+                    }
                     Event::MediaData(m) => {
                         if m.params.spec().codec == Codec::Opus {
                             if let Some(s) = speaker.as_mut() {

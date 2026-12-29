@@ -8,6 +8,34 @@ use std::time::Duration;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// A refusal from the host, with its own words.
+#[derive(Debug)]
+pub struct HttpError {
+    pub status: u16,
+    pub message: String,
+}
+
+impl std::fmt::Display for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for HttpError {}
+
+fn checked(mut res: ureq::http::Response<ureq::Body>) -> Result<ureq::http::Response<ureq::Body>> {
+    let status = res.status().as_u16();
+    if status < 400 {
+        return Ok(res);
+    }
+    let body: Value = res.body_mut().read_to_string().ok().and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default();
+    let message = body["error"].as_str().map_or_else(
+        || format!("The host answered {status}."),
+        |e| e.chars().filter(|c| !c.is_control()).take(300).collect(),
+    );
+    Err(HttpError { status, message }.into())
+}
+
 #[derive(Clone)]
 pub struct Api {
     pub base: String,
@@ -73,13 +101,20 @@ impl Api {
         let config = ureq::Agent::config_builder()
             .tls_config(tls)
             .timeout_connect(Some(Duration::from_secs(8)))
+            .timeout_recv_response(Some(Duration::from_secs(30)))
+            .http_status_as_error(false)
             .build();
         Api { base: base.trim_end_matches('/').into(), cookie, agent: config.into() }
     }
 
     pub fn get(&self, path: &str) -> Result<impl Read + use<>> {
         let res = self.agent.get(format!("{}{path}", self.base)).header("X-TailRemote", "1").header("Cookie", &self.cookie).call()?;
-        Ok(res.into_body().into_reader())
+        Ok(checked(res)?.into_body().into_reader())
+    }
+
+    pub fn delete(&self, path: &str) -> Result<()> {
+        let req = self.agent.delete(format!("{}{path}", self.base)).header("Origin", &self.base);
+        checked(req.header("X-TailRemote", "1").header("Cookie", &self.cookie).call()?).map(drop)
     }
 
     pub fn get_bytes(&self, path: &str) -> Result<Vec<u8>> {
@@ -102,7 +137,7 @@ impl Api {
         for (k, v) in headers {
             req = req.header(*k, v);
         }
-        let mut res = req.send(body)?;
+        let mut res = checked(req.send(body)?)?;
         Ok(serde_json::from_str(&res.body_mut().read_to_string()?)?)
     }
 
