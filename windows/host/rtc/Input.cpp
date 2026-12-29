@@ -329,7 +329,14 @@ void Input::receiveBinary(const uint8_t* data, size_t len) {
         if (size <= 0) return;
         std::wstring chars(static_cast<size_t>(size), L'\0');
         if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, textPtr, static_cast<int>(byteLen), chars.data(), size) <= 0) return;
-        for (wchar_t c : chars) {
+        for (size_t i = 0; i < chars.size(); ++i) {
+            const wchar_t c = chars[i];
+            if (c == L'\r' && i + 1 < chars.size() && chars[i + 1] == L'\n') continue;
+            if (c == L'\n' || c == L'\r') { // many programs ignore a line break sent as a character
+                handleKey("Enter", true);
+                handleKey("Enter", false);
+                continue;
+            }
             INPUT pair[2]{};
             for (auto& event : pair) {
                 event.type = INPUT_KEYBOARD;

@@ -49,6 +49,7 @@ struct Conn {
     bytes: Arc<AtomicU64>,
     since: Instant,
     seq: u32,
+    windows: bool,
 }
 
 impl Conn {
@@ -450,6 +451,7 @@ impl Server {
             bytes: Default::default(),
             since: Instant::now(),
             seq: 0,
+            windows: false,
         };
         let (latest, backlog, ask, pictures, bytes) = (conn.latest.clone(), conn.backlog.clone(), tx.clone(), conn.pictures.clone(), conn.bytes.clone());
         std::thread::spawn(move || decode(frames, latest, backlog, ask, pictures, bytes));
@@ -467,7 +469,7 @@ impl Server {
             conn.ended.lock().unwrap().clone().unwrap_or_else(|| "The host did not answer the offer.".into())
         })?;
         let host = self.state(name);
-        (host.conn, host.view, host.seen, host.had) = (Some(Conn { id, ..conn }), None, None, true);
+        (host.conn, host.view, host.seen, host.had) = (Some(Conn { id, windows: status["platform"] == "windows", ..conn }), None, None, true);
         Ok(())
     }
 
@@ -800,9 +802,13 @@ impl Server {
                 }
                 self.step(name, &what, None)?;
                 let mut stepped = Instant::now();
-                for (i, part) in chunks(typed).into_iter().enumerate() {
+                // Windows 11's Notepad loses most characters that come faster than about one per 80 ms.
+                // shortcut: longer text goes at once, or a call would take minutes; paste it if Notepad must take it.
+                let windows = self.conn(name)?.windows;
+                let (parts, wait) = if windows && typed.chars().count() <= 200 { (typed.split_inclusive(|_| true).collect(), 80) } else { (chunks(typed), 100) };
+                for (i, part) in parts.into_iter().enumerate() {
                     if i > 0 {
-                        self.pause(100)?;
+                        self.pause(wait)?;
                         if stepped.elapsed() > Duration::from_secs(2) {
                             self.step(name, &what, None)?;
                             stepped = Instant::now();
@@ -813,7 +819,8 @@ impl Server {
                     m.extend_from_slice(part.as_bytes());
                     self.conn(name)?.send(m);
                 }
-                self.after(name, args, format!("Typed {} characters.", typed.chars().count()))
+                let check = if windows { " Some Windows programs, such as Notepad, lose typed characters: compare the text on the screen." } else { "" };
+                self.after(name, args, format!("Typed {} characters.{check}", typed.chars().count()))
             }
             "key" => {
                 let keys = args["key"].as_str().ok_or("key is required.")?;
@@ -961,6 +968,7 @@ mod tests {
             bytes: Default::default(),
             since: Instant::now(),
             seq: 0,
+            windows: false,
         };
         server.state("pc").conn = Some(conn);
         server.state("pc").view = Some((200, 100));
@@ -975,6 +983,15 @@ mod tests {
         args["host"] = json!("pc");
         args["screenshot"] = json!(false);
         server.call(tool, &args)
+    }
+
+    #[test]
+    fn windows_gets_one_character_at_a_time() {
+        let (url, _) = fake_host(r#"{"aiControl":"on"}"#, &["active"], "allow");
+        let (mut s, rx) = connected(&url);
+        s.state("pc").conn.as_mut().unwrap().windows = true;
+        run(&mut s, "type", json!({"text": "aế\n"})).unwrap();
+        assert_eq!(sent(&rx), [b"\x07\x01\x00a".to_vec(), [b"\x07\x03\x00", "ế".as_bytes()].concat(), b"\x07\x01\x00\n".to_vec()]);
     }
 
     #[test]
