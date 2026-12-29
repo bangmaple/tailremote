@@ -47,4 +47,7 @@
     <string name="theme">Giao diện</string>
     <string name="dark">Tối</string>
     <string name="light">Sáng</string>
+    <string name="optimize">Tối ưu cho</string>
+    <string name="game">Chơi game</string>
+    <string name="desktop">Làm việc</string>
 </resources>

@@ -200,5 +200,8 @@
   "bar.background.none": "原样",
   "bar.background.blur": "人像",
   "bar.background.green": "绿幕",
-  "bar.background.image": "图片"
+  "bar.background.image": "图片",
+  "bar.screen": "主机屏幕",
+  "bar.keepScreen": "保留此屏幕设置",
+  "bar.screenFailed": "无法更改屏幕。"
 }

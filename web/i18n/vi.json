@@ -200,5 +200,8 @@
   "bar.background.none": "Giữ nguyên",
   "bar.background.blur": "Chân dung",
   "bar.background.green": "Phông xanh",
-  "bar.background.image": "Ảnh"
+  "bar.background.image": "Ảnh",
+  "bar.screen": "Màn hình máy chủ",
+  "bar.keepScreen": "Giữ cài đặt màn hình này",
+  "bar.screenFailed": "Không đổi được màn hình."
 }

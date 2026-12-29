@@ -152,6 +152,7 @@ set(TR_LINUX_SOURCES
   src/host/tr_host_native.c
   src/host/tr_host_settings.c
   src/host/tr_host_agents.c
+  src/host/tr_host_monitor.c
   src/tr_agents.c
   src/tr_agents_term.c
   src/host/tr_update.c
@@ -636,6 +637,7 @@ if(BUILD_TESTING)
     src/host/tr_host_status.c
     src/host/tr_host_settings.c
     src/host/tr_host_agents.c
+    src/host/tr_host_monitor.c
     src/tr_agents.c
     src/tr_agents_term.c
     src/mdns/tr_mdns.c

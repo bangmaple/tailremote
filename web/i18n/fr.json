@@ -200,5 +200,8 @@
   "bar.background.none": "Original",
   "bar.background.blur": "Portrait",
   "bar.background.green": "Fond vert",
-  "bar.background.image": "Image"
+  "bar.background.image": "Image",
+  "bar.screen": "Écran de l’hôte",
+  "bar.keepScreen": "Conserver ce réglage d’écran",
+  "bar.screenFailed": "Impossible de modifier l’écran."
 }

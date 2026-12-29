@@ -200,5 +200,8 @@
   "bar.background.none": "Original",
   "bar.background.blur": "Porträt",
   "bar.background.green": "Greenscreen",
-  "bar.background.image": "Bild"
+  "bar.background.image": "Bild",
+  "bar.screen": "Host-Bildschirm",
+  "bar.keepScreen": "Diese Bildschirmeinstellung behalten",
+  "bar.screenFailed": "Bildschirm konnte nicht geändert werden."
 }

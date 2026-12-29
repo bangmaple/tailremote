@@ -200,5 +200,8 @@
   "bar.background.none": "원본",
   "bar.background.blur": "인물 사진",
   "bar.background.green": "그린 스크린",
-  "bar.background.image": "사진"
+  "bar.background.image": "사진",
+  "bar.screen": "호스트 화면",
+  "bar.keepScreen": "이 화면 설정 유지",
+  "bar.screenFailed": "화면을 변경할 수 없습니다."
 }

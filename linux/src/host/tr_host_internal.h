@@ -209,6 +209,7 @@ void tr_host_server_settings_set(tr_host_t *host, const tr_server_settings_t *s)
 void tr_host_handle_settings(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
 
 /* tr_host_agents.c */
+void tr_host_handle_monitor(tailhttp_conn_t *conn, const tailhttp_req_t *req);
 void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req, const char *cors);
 
 /* tr_host.c */

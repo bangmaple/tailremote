@@ -52,9 +52,9 @@ final class Computers {
         String defaultsScript() {
             StringBuilder values = new StringBuilder();
             for (String pair : prefs.split(",")) {
-                if (!pair.matches("(touch=(mouse|direct))|((dataSaver|audio|hud)=(true|false))|((bitrate|fpsCap|maxHeight)=[0-9]{1,4})|(lang=(en|vi))|(theme=light)")) continue;
+                if (!pair.matches("(touch=(mouse|direct))|((dataSaver|audio|hud)=(true|false))|((bitrate|fpsCap|maxHeight)=[0-9]{1,4})|(lang=(en|vi))|(theme=light)|(preset=(game|desktop))")) continue;
                 String[] kv = pair.split("=");
-                String value = kv[0].equals("touch") || kv[0].equals("lang") || kv[0].equals("theme") ? "'" + kv[1] + "'" : kv[1];
+                String value = kv[0].equals("touch") || kv[0].equals("lang") || kv[0].equals("theme") || kv[0].equals("preset") ? "'" + kv[1] + "'" : kv[1];
                 values.append(kv[0]).append(':').append(value).append(',');
             }
             return values.length() == 0 ? "" : "window.tailremoteDefaults={" + values + "};";

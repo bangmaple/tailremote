@@ -200,5 +200,8 @@
   "bar.background.none": "そのまま",
   "bar.background.blur": "ポートレート",
   "bar.background.green": "グリーンバック",
-  "bar.background.image": "画像"
+  "bar.background.image": "画像",
+  "bar.screen": "ホストの画面",
+  "bar.keepScreen": "この画面設定を保持",
+  "bar.screenFailed": "画面を変更できませんでした。"
 }

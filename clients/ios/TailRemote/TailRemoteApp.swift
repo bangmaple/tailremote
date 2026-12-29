@@ -189,6 +189,7 @@ struct PrefsSection: View {
         Section(title) {
             choice("Control", "touch", [("Mouse", "mouse"), ("Touch", "direct")])
             choice("Stream", "dataSaver", [("Maxxing", "false"), ("Data Saver", "true")])
+            choice("Optimize for", "preset", [("Games", "game"), ("Desktop work", "desktop")])
             choice("Bitrate", "bitrate", ["5", "10", "20", "30", "50"].map { (LocalizedStringKey("\($0) Mbps"), $0) })
             choice("Frame rate", "fpsCap", ["30", "60", "90", "120"].map { (LocalizedStringKey($0), $0) })
             choice("Resolution", "maxHeight", ["720", "1080", "1440"].map { (LocalizedStringKey("\($0)p"), $0) })

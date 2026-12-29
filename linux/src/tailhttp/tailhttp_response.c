@@ -187,6 +187,7 @@ const char *tailhttp_mime_for_path(const char *path) {
     if (!dot) return "application/octet-stream";
     if (strcasecmp(dot, ".html") == 0 || strcasecmp(dot, ".htm") == 0) return "text/html; charset=utf-8";
     if (strcasecmp(dot, ".js") == 0 || strcasecmp(dot, ".mjs") == 0) return "application/javascript; charset=utf-8";
+    if (strcasecmp(dot, ".wasm") == 0) return "application/wasm";
     if (strcasecmp(dot, ".css") == 0) return "text/css; charset=utf-8";
     if (strcasecmp(dot, ".svg") == 0) return "image/svg+xml";
     if (strcasecmp(dot, ".png") == 0) return "image/png";

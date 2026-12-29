@@ -200,5 +200,8 @@
   "bar.background.none": "原樣",
   "bar.background.blur": "人像",
   "bar.background.green": "綠幕",
-  "bar.background.image": "圖片"
+  "bar.background.image": "圖片",
+  "bar.screen": "主機螢幕",
+  "bar.keepScreen": "保留此螢幕設定",
+  "bar.screenFailed": "無法變更螢幕。"
 }

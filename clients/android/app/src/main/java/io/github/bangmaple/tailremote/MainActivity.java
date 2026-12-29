@@ -374,6 +374,7 @@ public final class MainActivity extends Activity {
         String off = getString(R.string.off);
         choice(list, target, saved, R.string.control, "touch", new String[] {getString(R.string.mouse), "mouse", getString(R.string.touch), "direct"});
         choice(list, target, saved, R.string.stream, "dataSaver", new String[] {getString(R.string.maxxing), "false", getString(R.string.data_saver), "true"});
+        choice(list, target, saved, R.string.optimize, "preset", new String[] {getString(R.string.game), "game", getString(R.string.desktop), "desktop"});
         choice(list, target, saved, R.string.bitrate, "bitrate", new String[] {"5 Mbps", "5", "10 Mbps", "10", "20 Mbps", "20", "30 Mbps", "30", "50 Mbps", "50"});
         choice(list, target, saved, R.string.fps, "fpsCap", new String[] {"30", "30", "60", "60", "90", "90", "120", "120"});
         choice(list, target, saved, R.string.resolution, "maxHeight", new String[] {"720p", "720", "1080p", "1080", "1440p", "1440"});

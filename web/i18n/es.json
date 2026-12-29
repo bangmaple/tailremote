@@ -200,5 +200,8 @@
   "bar.background.none": "Original",
   "bar.background.blur": "Retrato",
   "bar.background.green": "Pantalla verde",
-  "bar.background.image": "Imagen"
+  "bar.background.image": "Imagen",
+  "bar.screen": "Pantalla del host",
+  "bar.keepScreen": "Conservar este ajuste de pantalla",
+  "bar.screenFailed": "No se pudo cambiar la pantalla."
 }

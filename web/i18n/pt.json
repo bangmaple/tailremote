@@ -200,5 +200,8 @@
   "bar.background.none": "Original",
   "bar.background.blur": "Retrato",
   "bar.background.green": "Tela verde",
-  "bar.background.image": "Imagem"
+  "bar.background.image": "Imagem",
+  "bar.screen": "Tela do host",
+  "bar.keepScreen": "Manter esta configuração de tela",
+  "bar.screenFailed": "Não foi possível mudar a tela."
 }

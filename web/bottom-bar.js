@@ -217,6 +217,66 @@ export function installBottomBar({
     }
   }
 
+  const monitor = (body) => fetch('/api/monitor', {
+    method: body ? 'POST' : 'GET', headers: { 'X-TailRemote': '1' }, body: body && JSON.stringify(body),
+  }).catch(() => null);
+
+  /** The host puts the screen back after 15 s unless this button is tapped. */
+  function askToKeep() {
+    const keep = button(t('bar.keepScreen'), async () => {
+      clearTimeout(timer);
+      keep.remove();
+      await monitor({ keep: true });
+    });
+    keep.className = 'barKeep';
+    keep.textContent = t('bar.keepScreen');
+    const timer = setTimeout(() => keep.remove(), 14000);
+    document.body.append(keep);
+  }
+
+  async function changeScreen(body) {
+    closeSheet();
+    const response = await monitor(body);
+    if (response?.ok) askToKeep();
+    else showToast(t('bar.screenFailed'), 4000);
+  }
+
+  function fillScreen(state) {
+    const modes = document.createElement('select');
+    modes.setAttribute('aria-label', t('bar.screen'));
+    for (const mode of state.modes) {
+      const [size, rate] = mode.split('@');
+      modes.add(new Option(`${size} · ${Math.round(rate * 100) / 100} Hz`, mode, false, mode === state.mode));
+    }
+    modes.onchange = () => changeScreen({ mode: modes.value });
+    sheet.replaceChildren(modes);
+    const turns = [['normal', '0°'], ['90', '90°'], ['180', '180°'], ['270', '270°']];
+    const group = document.createElement('div');
+    group.className = 'segmented';
+    for (const [value, label] of turns) {
+      const b = button(label, () => changeScreen({ transform: value }));
+      b.textContent = label;
+      b.setAttribute('aria-pressed', String(value === state.transform));
+      group.append(b);
+    }
+    sheet.append(group);
+  }
+
+  async function addScreenRow() {
+    const response = await monitor();
+    if (!response?.ok) return;
+    const state = await response.json();
+    if (opened !== 'more' || sheet.querySelector('[data-row=screen]')) return;
+    // Not row(): the sheet stays open and shows the choices.
+    const b = button(t('bar.screen'), () => fillScreen(state));
+    b.className = 'barRow';
+    b.dataset.row = 'screen';
+    const text = document.createElement('span');
+    text.textContent = t('bar.screen');
+    b.append(icon('monitor'), text);
+    sheet.append(b);
+  }
+
   function fillMore() {
     const platform = getHost()?.platform;
     for (const [id, key, name] of [['sound', 'toolbar.sound', 'volume-2'], ['cameraButton', 'toolbar.camera', 'camera'], ['microphoneButton', 'toolbar.microphone', 'mic']]) {
@@ -234,7 +294,10 @@ export function installBottomBar({
     row('zoom-out', t('bar.resetView'), resetView);
     row('refresh-cw', t('bar.refresh'), () => getCurrent()?.sendRaw?.('request-keyframe'));
     if (!$('full').hidden) row('maximize', $('full').textContent.trim(), () => $('full').click());
-    if (platform === 'linux') addAgentsRow();
+    if (platform === 'linux') {
+      addScreenRow();
+      addAgentsRow();
+    }
   }
 
   /** Only hosts that allow it, and only from the tailnet, answer with 200. */

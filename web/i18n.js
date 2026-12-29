@@ -1,4 +1,4 @@
-export const I18N_VERSION = 'a18cdebab628';
+export const I18N_VERSION = 'b27703f210f3';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -119,6 +119,9 @@ const EN_DICT = {
   "bar.background.blur": "Portrait",
   "bar.background.green": "Green screen",
   "bar.background.image": "Picture",
+  "bar.screen": "Host screen",
+  "bar.keepScreen": "Keep this screen setting",
+  "bar.screenFailed": "Could not change the screen.",
   "bar.tap": "Tap",
   "bar.twoTap": "Two-finger tap",
   "bar.holdDrag": "Hold, then drag",

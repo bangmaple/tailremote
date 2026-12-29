@@ -52,7 +52,10 @@ const DEFAULTS = {
   bitrate: 0,
   fpsCap: 0,
   maxHeight: 0,
+  preset: '',
 };
+// "Optimize for" in the phone app; an explicit bitrate or frame rate still wins.
+const PRESETS = { game: { fpsCap: 120, bitrate: 30, dataSaver: false }, desktop: { fpsCap: 60, bitrate: 15, dataSaver: false } };
 
 startViewer();
 
@@ -435,6 +438,7 @@ function startViewer() {
     } else {
       prefs.dataSaver = Boolean(prefs.dataSaver);
     }
+    for (const [key, value] of Object.entries(PRESETS[prefs.preset] ?? {})) prefs[key] = saved[key] || value;
     prefs.codec = debugCodec;
     prefs.fps = streamMode(prefs).fps;
     const hostCodecs = Array.isArray(host.codecs) ? host.codecs : [];
