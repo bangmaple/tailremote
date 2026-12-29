@@ -67,7 +67,8 @@ static bool run(char *const argv[], char *out, size_t cap) {
     return pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-#define TMUX "tmux", "-L", "tailremote", "-f", "/dev/null"
+/* -u: without a UTF-8 locale tmux would print tabs and accented letters as "_". */
+#define TMUX "tmux", "-u", "-L", "tailremote", "-f", "/dev/null"
 
 /* "=id:" matches that name only, never a longer one. */
 static bool target(const char *id, char out[48]) {
@@ -77,7 +78,7 @@ static bool target(const char *id, char out[48]) {
 }
 
 void tr_agents_term_list(char *out, size_t cap) {
-    char *argv[] = {TMUX, "list-sessions", "-F", "#{session_name}", NULL};
+    char *argv[] = {TMUX, "list-sessions", "-F", "#{session_name}\t#{@agent}\t#{session_created}\t#{pane_current_path}", NULL};
     if (!run(argv, out, cap)) out[0] = '\0';
 }
 
@@ -96,9 +97,11 @@ static bool new_id(char out[37]) {
     return ok;
 }
 
-int tr_agents_term_start(const char *home, const char *path, const char *profile, const char *id,
+int tr_agents_term_start(const char *home, const char *path, const char *agent, const char *profile, const char *id,
                          const char *cwd, char *out) {
-    if (!tr_agents_has_profile(home, profile) || (id && !tr_agents_valid_id(id))) return 400;
+    bool claude_code = !strcmp(agent, "claude"), codex = !strcmp(agent, "codex");
+    if (!claude_code && !codex && strcmp(agent, "antigravity")) return 400;
+    if ((claude_code && !tr_agents_has_profile(home, profile)) || (id && !tr_agents_valid_id(id))) return 400;
     /* tmux expands "#(command)" in a start folder and splits its arguments at a final ";". */
     size_t len = cwd ? strlen(cwd) : 0;
     struct stat st;
@@ -109,15 +112,16 @@ int tr_agents_term_start(const char *home, const char *path, const char *profile
         if (tr_agents_term_exists(id)) return 200;
         /* Two programs writing one conversation would damage it. */
         if (tr_agents_is_live(home, id)) return 409;
+        if (!claude_code) return 404;
     } else if (!new_id(out)) {
         return 500;
     }
     char claude[PATH_MAX], config[PATH_MAX + 32];
-    if (!tr_agents_find_program("claude", path, claude, sizeof(claude))) return 404;
+    if (!tr_agents_find_program(claude_code ? "claude" : codex ? "codex" : "agy", path, claude, sizeof(claude))) return 404;
     /* Claude Code treats a set CLAUDE_CONFIG_DIR differently, also when it names the default folder. */
-    bool standard = !strcmp(profile, ".claude");
+    bool standard = !claude_code || !strcmp(profile, ".claude");
     snprintf(config, sizeof(config), "CLAUDE_CONFIG_DIR=%s/%s", home, profile);
-    char *argv[32];
+    char *argv[40];
     int n = 0;
     /* A scope of its own: restarting the host service must not end the agent. */
     if (getenv("INVOCATION_ID")) {
@@ -129,8 +133,13 @@ int tr_agents_term_start(const char *home, const char *path, const char *profile
     for (size_t i = 0; i < sizeof(command) / sizeof(*command); ++i) argv[n++] = command[i];
     if (!standard) argv[n++] = config;
     argv[n++] = claude;
-    argv[n++] = id ? "--resume" : "--session-id";
-    argv[n++] = out;
+    if (claude_code) {
+        argv[n++] = id ? "--resume" : "--session-id";
+        argv[n++] = out;
+    }
+    /* The list and the message route need to know which agent runs there. */
+    char *mark[] = {";", "set-option", "-t", out, "@agent", (char *)agent};
+    for (size_t i = 0; i < sizeof(mark) / sizeof(*mark); ++i) argv[n++] = mark[i];
     argv[n] = NULL;
     return run(argv, NULL, 0) ? 200 : 500;
 }
@@ -210,6 +219,12 @@ int tr_agents_term_message(const char *id, const char *text) {
     /* "!" runs a shell command without a permission prompt and "/" a Claude Code command. */
     char first = text[strspn(text, " \t\r\n")];
     if (first == '!' || first == '/') return 400;
+    char t[48], agent[32];
+    if (!target(id, t)) return 400;
+    char *which[] = {TMUX, "display-message", "-p", "-t", t, "#{@agent}", NULL};
+    if (!run(which, agent, sizeof(agent))) return 404;
+    /* Only Claude Code's questions are recognised, so Enter could answer one of another agent. */
+    if (strcmp(agent, "claude\n")) return 403;
     int status = asking(id);
     if (status != 200) return status;
     char *paste = malloc(len + 16);

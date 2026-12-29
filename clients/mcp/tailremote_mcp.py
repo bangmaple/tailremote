@@ -54,7 +54,7 @@ def read_session(args):
 
 
 def start_session(args):
-    body = {key: args[key] for key in ("profile", "cwd", "id") if args.get(key)}
+    body = {key: args[key] for key in ("agent", "profile", "cwd", "id") if args.get(key)}
     return call(args["host"], "/api/agents/sessions", body)
 
 
@@ -71,8 +71,9 @@ TOOLS = {
                      {**ID, "before": "integer"}, ["host", "id"], read_session, True),
     "read_terminal": ("Current terminal screen of a started session.", ID, ["host", "id"],
                       lambda a: call(a["host"], session(a, "terminal")), True),
-    "start_session": ("Start a Claude session, or resume `id`. `profile` is a dir from list_agents.",
-                      {**HOST, "profile": "string", "cwd": "string", "id": "string"}, ["host", "profile", "cwd"],
+    "start_session": ("Start an agent (claude by default, codex or antigravity) or resume a Claude `id`. Claude needs a "
+                      "`profile`: a dir from list_agents.",
+                      {**HOST, "agent": "string", "profile": "string", "cwd": "string", "id": "string"}, ["host", "cwd"],
                       start_session, False),
     "send_message": ("Send a message to a started session. Refused while the agent asks for permission, "
                      "and when it starts with ! or /.",

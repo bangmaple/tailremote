@@ -15,6 +15,7 @@ type Settings = {
   clipboard: boolean
   files: boolean
   agents: boolean
+  agentsOrigins: string
 }
 
 const switches = [
@@ -98,6 +99,36 @@ export default function App() {
                   />
                 </div>
               ))}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>AI agents on other computers</CardTitle>
+              <CardDescription>
+                Addresses of TailRemote pages that may read, start and type into agents here, separated by spaces.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form
+                className="flex gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  const list = String(new FormData(event.currentTarget).get('origins'))
+                  run({ agentsOrigins: list.trim().toLowerCase().replace(/\/(?=\s|$)/g, '').split(/\s+/).join(' ') })
+                }}
+              >
+                <input
+                  name="origins"
+                  aria-label="Allowed page addresses"
+                  className="min-w-0 flex-1 rounded-md border bg-transparent px-3 text-sm"
+                  defaultValue={settings.agentsOrigins}
+                  placeholder="https://laptop.example.ts.net:7443"
+                />
+                <Button type="submit" variant="outline" disabled={saving}>
+                  Save
+                </Button>
+              </form>
             </CardContent>
           </Card>
 

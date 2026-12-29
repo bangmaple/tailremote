@@ -1,6 +1,34 @@
 const NAMES = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
 const STATUS = { busy: 'Working', idle: 'Waiting', closed: 'Closed' };
 
+/** "https://name[:port]" addresses of other computers, one per line. */
+export function parseHosts(text, own = '') {
+  return [...new Set(text.split(/\s+/).flatMap((line) => {
+    try {
+      const url = new URL(line);
+      return url.protocol === 'https:' && url.origin !== own ? [url.origin] : [];
+    } catch {
+      return [];
+    }
+  }))];
+}
+
+/** A session is named by its id and, on another computer, that computer's address. */
+export const keyOf = ({ id, host = '' }) => (host ? `${id}@${host}` : id);
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Another computer's reply is untrusted: its ids end up in request paths, so only known shapes pass. */
+export function cleanReply(agents, sessions, host = '') {
+  const installed = agents.filter((agent) => agent.installed && Object.hasOwn(NAMES, agent.id));
+  return {
+    agents: installed.map(({ id }) => id),
+    profiles: installed.find(({ id }) => id === 'claude')?.profiles || [],
+    sessions: sessions.filter(({ id, agent }) => UUID.test(id) && Object.hasOwn(NAMES, agent))
+      .map((item) => ({ ...item, host })),
+  };
+}
+
 /** Filters the sessions and groups them by folder, keeping the order of the host (newest first). */
 export function groupSessions(sessions, { agent = '', status = '', text = '' } = {}) {
   const wanted = text.trim().toLowerCase();
@@ -9,8 +37,9 @@ export function groupSessions(sessions, { agent = '', status = '', text = '' } =
     if (agent && session.agent !== agent) continue;
     if (status && (status === 'live') !== (session.status !== 'closed')) continue;
     if (wanted && !`${session.title}\n${session.cwd}`.toLowerCase().includes(wanted)) continue;
-    if (!groups.has(session.cwd)) groups.set(session.cwd, []);
-    groups.get(session.cwd).push(session);
+    const label = session.host ? `${new URL(session.host).hostname} · ${session.cwd}` : session.cwd;
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(session);
   }
   return [...groups].map(([cwd, items]) => ({ cwd, sessions: items }));
 }
@@ -43,11 +72,11 @@ export function frame({ screen, x, y }) {
   return `\x1b[H\x1b[2J\x1b[3J${screen.replace(/\n$/, '').replace(/\n/g, '\x1b[0m\r\n')}\x1b[0m\x1b[${y + 1};${x + 1}H`;
 }
 
-async function request(path, body) {
+async function request(path, body, host = '') {
   const headers = { 'X-TailRemote': '1' };
-  const response = await fetch(path, body
-    ? { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-    : { headers, cache: 'no-store' });
+  const response = await fetch(host + path, body
+    ? { signal: AbortSignal.timeout(15000), method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+    : { signal: AbortSignal.timeout(15000), headers, cache: 'no-store' });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || `The host answered ${response.status}.`);
   return result;
@@ -60,7 +89,9 @@ function start() {
   let current = '';
   let before = 0;
   let generation = 0;
-  let profiles = [];
+  let catalog = new Map(); // host -> { agents, profiles }
+  let failed = [];
+  let tabs = [];
   let started = null; // A new conversation is not in the list until the agent saves it.
   let term = null;
   let attached = '';
@@ -68,8 +99,14 @@ function start() {
   let last = '';
   let queue = Promise.resolve();
 
-  const session = () => sessions.find(({ id }) => id === current) || (started?.id === current ? started : null);
-  const route = (id, part) => `/api/agents/sessions/${encodeURIComponent(id)}/${part}`;
+  const others = () => parseHosts(localStorage.getItem('tr.agentHosts') || '', location.origin);
+  const lookup = (key) => sessions.find((item) => keyOf(item) === key) || (started && keyOf(started) === key ? started : null);
+  const session = () => lookup(current);
+  /** Calls a session route on the computer that has the session. */
+  const api = (key, part, body) => {
+    const [id, host = ''] = key.split('@');
+    return request(`/api/agents/sessions/${encodeURIComponent(id)}/${part}`, body, host);
+  };
 
   function say(text) {
     $('termState').textContent = text;
@@ -80,7 +117,7 @@ function start() {
   function send(body) {
     const id = attached;
     if (!id) return;
-    queue = queue.then(() => request(route(id, 'terminal'), body)).catch((error) => say(error.message));
+    queue = queue.then(() => api(id, 'terminal', body)).catch((error) => say(error.message));
   }
 
   function fit() {
@@ -98,7 +135,7 @@ function start() {
   async function poll(id) {
     try {
       await queue;
-      const state = await request(route(id, 'terminal'));
+      const state = await api(id, 'terminal');
       if (attached !== id) return;
       const next = frame(state);
       if (next !== last) term.write(next);
@@ -137,10 +174,12 @@ function start() {
     poll(id);
   }
 
-  async function startSession(body) {
+  async function startSession(body, host = '') {
     $('terminal').disabled = true;
     try {
-      return (await request('/api/agents/sessions', body)).id;
+      const { id } = await request('/api/agents/sessions', body, host);
+      if (!UUID.test(id)) throw new Error('The computer sent a bad session id.');
+      return keyOf({ id, host });
     } catch (error) {
       $('chatState').textContent = error.message;
       $('chatState').hidden = false;
@@ -156,50 +195,83 @@ function start() {
       element('h3', '', cwd),
       ...items.map((session) => {
         const link = element('a', 'session');
-        link.href = `#${session.id}`;
-        if (session.id === current) link.setAttribute('aria-current', 'true');
+        link.href = `#${keyOf(session)}`;
+        if (keyOf(session) === current) link.setAttribute('aria-current', 'true');
         link.append(element('strong', '', session.title), element('span', '',
           [NAMES[session.agent] || session.agent, STATUS[session.status], when(session.updated * 1000)].filter(Boolean).join(' · ')));
         return link;
       }),
     ]));
-    if (loaded) $('listState').textContent = sessions.length ? 'No match' : 'No conversations on this computer';
-    $('listState').hidden = loaded && groups.length > 0;
+    if (loaded) {
+      const problems = failed.join(' ');
+      $('listState').textContent = problems || (sessions.length ? 'No match' : 'No conversations');
+      $('listState').hidden = !problems && groups.length > 0;
+    }
+  }
+
+  function drawTabs() {
+    $('tabs').hidden = tabs.length < 2;
+    $('tabs').replaceChildren(...tabs.map((key) => {
+      const tab = element('span', 'tab');
+      const found = lookup(key);
+      const link = element('a', '', [found?.host && new URL(found.host).hostname.split('.')[0], found?.title || 'Conversation']
+        .filter(Boolean).join(': '));
+      link.href = `#${key}`;
+      if (key === current) link.setAttribute('aria-current', 'page');
+      const close = element('button', '', '×');
+      close.type = 'button';
+      close.setAttribute('aria-label', `Close ${link.textContent}`);
+      close.onclick = () => {
+        tabs = tabs.filter((other) => other !== key);
+        if (key === current) location.hash = tabs.at(-1) || '';
+        drawTabs();
+      };
+      tab.append(link, close);
+      return tab;
+    }));
   }
 
   function drawTitle() {
     const found = session();
     $('title').textContent = found?.title || '';
-    $('folder').textContent = found?.cwd || '';
+    $('folder').textContent = found ? [found.host && new URL(found.host).hostname, found.cwd].filter(Boolean).join(' · ') : '';
     $('terminal').hidden = !found;
     $('terminal').textContent = attached ? 'Chat' : found?.terminal ? 'Terminal' : 'Resume';
     $('stop').hidden = !found?.terminal;
-    $('composer').hidden = !found?.terminal || Boolean(attached);
+    $('composer').hidden = !found?.terminal || found.agent !== 'claude' || Boolean(attached);
+    if (found && !attached && found.agent !== 'claude') $('terminal').textContent = 'Terminal';
   }
 
+  /** Each computer loads by itself, so one that is off does not hold up the others. */
   async function loadList() {
     $('reload').disabled = true;
-    try {
-      const [{ agents }, list] = await Promise.all([request('/api/agents'), request('/api/agents/sessions')]);
-      sessions = list.sessions;
-      loaded = true;
-      const found = agents.filter(({ installed }) => installed);
-      const claude = found.find(({ id }) => id === 'claude');
-      profiles = claude?.profiles || [];
-      $('new').hidden = !profiles.length;
-      $('installed').textContent = found.map(({ id, profiles }) =>
-        `${NAMES[id] || id}${profiles?.length > 1 ? ` (${profiles.length} profiles)` : ''}`).join(', ');
-      drawList();
-      drawTitle();
-    } catch (error) {
-      loaded = false;
-      sessions = [];
-      drawList();
-      $('listState').hidden = false;
-      $('listState').textContent = error.message;
-    } finally {
-      $('reload').disabled = false;
-    }
+    const hosts = ['', ...others()];
+    const results = await Promise.allSettled(hosts.map(async (host) => {
+      const [{ agents }, list] = await Promise.all([request('/api/agents', null, host), request('/api/agents/sessions', null, host)]);
+      return cleanReply(agents, list.sessions, host);
+    }));
+    catalog = new Map();
+    failed = [];
+    sessions = [];
+    results.forEach(({ status, value, reason }, index) => {
+      const host = hosts[index];
+      if (status === 'rejected') {
+        failed.push(host ? `${new URL(host).hostname}: ${reason.message}` : reason.message);
+        return;
+      }
+      catalog.set(host, value);
+      sessions.push(...value.sessions);
+    });
+    sessions.sort((a, b) => b.updated - a.updated);
+    loaded = true;
+    const local = catalog.get('');
+    $('installed').textContent = (local?.agents || []).map((id) =>
+      `${NAMES[id] || id}${id === 'claude' && local.profiles.length > 1 ? ` (${local.profiles.length} profiles)` : ''}`).join(', ');
+    $('new').hidden = ![...catalog.values()].some(({ agents }) => agents.length);
+    drawList();
+    drawTitle();
+    drawTabs();
+    $('reload').disabled = false;
   }
 
   async function loadMessages(first) {
@@ -209,7 +281,7 @@ function start() {
       const messages = [];
       // Long stretches of tool output hold no messages, so look a few pages further.
       for (let i = 0; i < 5 && !messages.length && (first || before); i++) {
-        const page = await request(`/api/agents/sessions/${encodeURIComponent(current)}/messages?before=${before}`);
+        const page = await api(current, `messages?before=${before}`);
         if (mine !== generation) return;
         messages.push(...page.messages);
         before = page.before;
@@ -237,6 +309,8 @@ function start() {
     current = location.hash.slice(1);
     generation++;
     before = 0;
+    if (current && !tabs.includes(current)) tabs.push(current);
+    drawTabs();
     document.body.classList.toggle('open', Boolean(current));
     $('messages').replaceChildren();
     $('older').hidden = true;
@@ -244,7 +318,9 @@ function start() {
     $('chatState').textContent = current ? 'Loading' : 'Choose a conversation';
     drawList();
     drawTitle();
-    if (current && current === started?.id) {
+    // A new conversation has no saved history yet, and other agents have none that is read.
+    if (current && ((started && current === keyOf(started)) || (session() && session().agent !== 'claude'))) {
+      $('chatState').hidden = true;
       attach(current);
       return;
     }
@@ -254,40 +330,64 @@ function start() {
   $('terminal').onclick = async () => {
     if (attached) {
       detach();
-      if (current === started?.id) await loadList();
+      if (started && current === keyOf(started)) await loadList();
       open();
       return;
     }
     const found = session();
     if (!found.terminal) {
       // The folder of a saved conversation belongs to every profile; the first one can resume it.
-      const id = await startSession({ profile: profiles[0]?.dir, id: found.id, cwd: found.cwd });
+      const profile = catalog.get(found.host || '')?.profiles[0]?.dir;
+      const id = await startSession({ profile, id: found.id, cwd: found.cwd }, found.host);
       if (!id) return;
       found.terminal = true;
     }
-    if (current === found.id) attach(found.id);
+    if (current === keyOf(found)) attach(current);
   };
   $('stop').onclick = async () => {
     const found = session();
     if (!window.confirm(`Stop "${found.title}"? The agent ends now.`)) return;
-    await request(route(found.id, 'stop'), {}).catch((error) => say(error.message));
+    await api(keyOf(found), 'stop', {}).catch((error) => say(error.message));
     started = null;
+    tabs = tabs.filter((key) => key !== keyOf(found));
     location.hash = '';
     loadList();
   };
+  function chooseAgent() {
+    const [agent, host] = $('agent').value.split('@');
+    $('profileRow').hidden = agent !== 'claude';
+    $('profile').replaceChildren(...(catalog.get(host)?.profiles || []).map(({ name, dir }) => new Option(name, dir)));
+    $('folders').replaceChildren(...[...new Set(sessions.filter((item) => (item.host || '') === host).map(({ cwd }) => cwd))]
+      .map((cwd) => new Option(cwd)));
+  }
+
   $('new').onclick = () => {
-    $('profile').replaceChildren(...profiles.map(({ name, dir }) => new Option(name, dir)));
-    $('folders').replaceChildren(...[...new Set(sessions.map(({ cwd }) => cwd))].map((cwd) => new Option(cwd)));
+    $('agent').replaceChildren(...[...catalog].flatMap(([host, { agents }]) => agents.map((agent) =>
+      new Option(`${NAMES[agent] || agent}${host ? ` on ${new URL(host).hostname}` : ''}`, `${agent}@${host}`))));
+    chooseAgent();
     $('start').returnValue = '';
     $('start').showModal();
   };
+  $('agent').onchange = chooseAgent;
   $('start').onclose = async () => {
     if ($('start').returnValue !== 'start') return;
+    const [agent, host] = $('agent').value.split('@');
     const cwd = $('cwd').value;
-    const id = await startSession({ profile: $('profile').value, cwd });
-    if (!id) return;
-    started = { id, title: 'New conversation', cwd, terminal: true, agent: 'claude', status: 'idle' };
-    location.hash = id;
+    const key = await startSession({ agent, profile: agent === 'claude' ? $('profile').value : '', cwd }, host);
+    if (!key) return;
+    started = { id: key.split('@')[0], host, title: 'New conversation', cwd, terminal: true, agent, status: 'idle' };
+    location.hash = key;
+  };
+  $('hosts').onclick = () => {
+    $('addresses').value = others().join('\n');
+    $('computersHelp').textContent = `On each of them, turn on AI agents and add ${location.origin} under "AI agents on other computers".`;
+    $('computers').returnValue = '';
+    $('computers').showModal();
+  };
+  $('computers').onclose = () => {
+    if ($('computers').returnValue !== 'save') return;
+    localStorage.setItem('tr.agentHosts', parseHosts($('addresses').value, location.origin).join('\n'));
+    loadList();
   };
   $('composer').onsubmit = async (event) => {
     event.preventDefault();
@@ -296,7 +396,7 @@ function start() {
     button.disabled = true;
     $('sendState').textContent = '';
     try {
-      await request(route(id, 'message'), { text: $('message').value });
+      await api(id, 'message', { text: $('message').value });
       $('message').value = '';
       // The agent saves the message a moment after it gets it.
       setTimeout(() => { if (current === id && !attached) open(); }, 1500);
@@ -316,6 +416,11 @@ function start() {
   $('search').oninput = drawList;
   $('status').onchange = drawList;
   window.addEventListener('hashchange', open);
+  // A phone keyboard covers the page instead of resizing it, which would hide the keys below the terminal.
+  window.visualViewport?.addEventListener('resize', () => {
+    document.body.style.height = `${window.visualViewport.height}px`;
+    window.scrollTo(0, 0);
+  });
   loadList();
   open();
 }

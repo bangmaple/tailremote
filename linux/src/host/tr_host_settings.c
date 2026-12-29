@@ -8,6 +8,9 @@ void tr_host_server_settings_set(tr_host_t *host, const tr_server_settings_t *s)
     atomic_store(&host->server_max_mbps, s->max_bitrate_mbps);
     atomic_store(&host->server_off, s->off);
     atomic_store(&host->server_agents, s->agents);
+    pthread_mutex_lock(&host->mu);
+    snprintf(host->agents_origins, sizeof(host->agents_origins), "%s", s->agents_origins);
+    pthread_mutex_unlock(&host->mu);
 }
 
 /* A viewer that sends nothing more would otherwise keep its keys and buttons held down. */
@@ -33,6 +36,9 @@ void tr_host_handle_settings(tr_host_t *host, tailhttp_conn_t *conn, const tailh
         .off = atomic_load(&host->server_off),
         .agents = atomic_load(&host->server_agents),
     };
+    pthread_mutex_lock(&host->mu);
+    snprintf(s.agents_origins, sizeof(s.agents_origins), "%s", host->agents_origins);
+    pthread_mutex_unlock(&host->mu);
     int status = 200;
     if (strcmp(req->method, "POST") == 0) {
         tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);

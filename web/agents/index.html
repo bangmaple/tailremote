@@ -16,6 +16,7 @@
       <header>
         <a class="iconButton" href="/" aria-label="Back to the desktop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 19-7-7 7-7M19 12H5"/></svg></a>
         <h1>AI agents</h1>
+        <button id="hosts" class="textButton" type="button">Computers</button>
         <button id="new" class="textButton" type="button" hidden>New</button>
         <button id="reload" class="iconButton" type="button" aria-label="Refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/></svg></button>
       </header>
@@ -32,6 +33,7 @@
       <div id="sessions"></div>
     </aside>
     <main id="chat" aria-label="Conversation">
+      <nav id="tabs" aria-label="Open conversations" hidden></nav>
       <header>
         <a class="iconButton" id="toList" href="#" aria-label="Back to the list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 19-7-7 7-7M19 12H5"/></svg></a>
         <div><h2 id="title"></h2><p id="folder"></p></div>
@@ -62,10 +64,19 @@
         </div>
       </section>
     </main>
+    <dialog id="computers" aria-labelledby="computersTitle">
+      <form method="dialog">
+        <h2 id="computersTitle">Other computers</h2>
+        <label>One address per line <textarea id="addresses" rows="4" placeholder="https://laptop.example.ts.net:7443" autocapitalize="off" spellcheck="false"></textarea></label>
+        <p id="computersHelp"></p>
+        <menu><button value="" formnovalidate>Cancel</button><button value="save">Save</button></menu>
+      </form>
+    </dialog>
     <dialog id="start" aria-labelledby="startTitle">
       <form method="dialog">
-        <h2 id="startTitle">New Claude conversation</h2>
-        <label>Profile <select id="profile"></select></label>
+        <h2 id="startTitle">New conversation</h2>
+        <label>Agent <select id="agent"></select></label>
+        <label id="profileRow">Profile <select id="profile"></select></label>
         <label>Folder <input id="cwd" list="folders" required pattern="/.*" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
         <datalist id="folders"></datalist>
         <menu><button value="" formnovalidate>Cancel</button><button value="start">Start</button></menu>

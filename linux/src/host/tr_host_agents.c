@@ -6,10 +6,24 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void send_value(tailhttp_conn_t *conn, tr_jb_t *jb) {
+/* A page of another host can read an error only with the CORS headers on it. */
+static void send_problem(tailhttp_conn_t *conn, int status, const char *message, const char *headers) {
+    tr_jb_t jb;
+    tr_jb_init(&jb, 256);
+    tr_jb_obj_begin(&jb);
+    tr_jb_kv_str(&jb, "error", message);
+    tr_jb_obj_end(&jb);
+    size_t len = 0;
+    char *json = tr_jb_take(&jb, &len);
+    if (json) tailhttp_send_json(conn, status, json, len, headers);
+    else tailhttp_send_error(conn, 500, "Out of memory", NULL, false);
+    free(json);
+}
+
+static void send_value(tailhttp_conn_t *conn, tr_jb_t *jb, const char *headers) {
     size_t len = 0;
     char *json = tr_jb_take(jb, &len);
-    if (json) tailhttp_send_json(conn, 200, json, len, "Cache-Control: no-store\r\n");
+    if (json) tailhttp_send_json(conn, 200, json, len, headers);
     else tailhttp_send_error(conn, 500, "Out of memory", NULL, false);
     free(json);
 }
@@ -24,7 +38,8 @@ static int change(tr_jb_t *jb, const tailhttp_req_t *req, const char *home, cons
     if (!*rest) {
         char id[37] = "";
         const char *resume = tr_jv_str(tr_jv_get(body, "id"), "");
-        status = tr_agents_term_start(home, path, tr_jv_str(tr_jv_get(body, "profile"), ""), *resume ? resume : NULL,
+        status = tr_agents_term_start(home, path, tr_jv_str(tr_jv_get(body, "agent"), "claude"),
+                                      tr_jv_str(tr_jv_get(body, "profile"), ""), *resume ? resume : NULL,
                                       tr_jv_str(tr_jv_get(body, "cwd"), ""), id);
         if (status == 200) {
             fprintf(stderr, "[agents] %s %s session %s\n", req->peer_ip, *resume ? "resumed" : "started", id);
@@ -58,20 +73,22 @@ static int change(tr_jb_t *jb, const tailhttp_req_t *req, const char *home, cons
 
 /* Conversations can hold secrets and a terminal can run any command, so these routes are off by default.
  * Like every switch, a tailnet viewer can turn them on. */
-void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
+void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req, const char *cors) {
     static const char sessions[] = "/api/agents/sessions/";
+    char headers[1300];
+    snprintf(headers, sizeof(headers), "Cache-Control: no-store\r\n%s", cors);
     if (!tailhttp_header(req, "X-TailRemote")) {
-        tailhttp_send_error(conn, 403, "Native client only.", NULL, false);
+        send_problem(conn, 403, "Native client only.", headers);
         return;
     }
     if (!atomic_load(&host->server_agents)) {
-        tailhttp_send_error(conn, 403, "Turned off in the host's settings.", NULL, false);
+        send_problem(conn, 403, "Turned off in the host's settings.", headers);
         return;
     }
     const char *home = getenv("HOME");
     bool post = !strcmp(req->method, "POST");
     if ((!post && strcmp(req->method, "GET")) || !home || !home[0]) {
-        tailhttp_send_error(conn, 404, "Endpoint not implemented", NULL, false);
+        send_problem(conn, 404, "Endpoint not implemented", headers);
         return;
     }
     tr_jb_t jb;
@@ -104,16 +121,17 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
         }
     }
     if (status == 200) {
-        send_value(conn, &jb);
+        send_value(conn, &jb, headers);
         return;
     }
     tr_jb_free(&jb);
-    tailhttp_send_error(conn, status,
-                        status == 400   ? (strstr(req->path, "/message") ? "A message cannot start with ! or /. Type that in the terminal."
+    send_problem(conn, status,
+                        status == 403   ? "Chat works with Claude only. Type in the terminal."
+                        : status == 400   ? (strstr(req->path, "/message") ? "A message cannot start with ! or /. Type that in the terminal."
                                                           : "Invalid request.")
                         : status == 409 ? (strstr(req->path, "/message") ? "The agent is asking a question. Answer it in the terminal."
                                                                         : "This session is open in another program. Close it there first.")
                         : status == 500 ? "Could not start the terminal."
                                         : "Not found.",
-                        NULL, false);
+                        headers);
 }

@@ -51,6 +51,13 @@ button, input, select { font: inherit; color: inherit; }
 #message { flex: 1; min-width: 0; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-size: 16px; resize: vertical; }
 #sendState { width: 100%; color: var(--faint); font-size: 13px; }
 #sendState:empty { display: none; }
+#tabs { display: flex; flex: none; gap: 4px; padding: 4px 8px 0; overflow-x: auto; border-bottom: 1px solid var(--line); }
+.tab { display: flex; flex: none; align-items: center; max-width: 220px; border: 1px solid var(--line); border-bottom: 0; border-radius: 8px 8px 0 0; }
+.tab a { min-height: 40px; padding: 9px 4px 0 12px; overflow: hidden; color: var(--faint); text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
+.tab a[aria-current] { color: var(--ink); }
+.tab button { width: 32px; min-height: 40px; flex: none; border: 0; background: none; color: var(--faint); cursor: pointer; }
+dialog textarea { display: block; width: 100%; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-size: 16px; }
+#computersHelp { margin-top: 8px; color: var(--faint); font-size: 13px; overflow-wrap: anywhere; }
 #term { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 #termState { padding: 8px 16px; color: var(--faint); font-size: 13px; }
 #screen { flex: 1; min-height: 0; overflow: hidden; padding: 0 8px; }

@@ -369,6 +369,19 @@ int main(void) {
         assert(g_speaker_switches == 1 && g_speakers_are_off);
         host->sessions[0] = slot;
 
+        assert(tr_settings_origin_listed("https://a.example https://b.example:7443", "https://b.example:7443"));
+        assert(!tr_settings_origin_listed("https://a.example", "https://a.exampl") &&
+               !tr_settings_origin_listed("", "") && !tr_settings_origin_listed("https://a.example", NULL));
+        {
+            tr_server_settings_t s = {0};
+            const char *bad[] = {"{\"agentsOrigins\":\"http://a\"}", "{\"agentsOrigins\":\"https://a/\"}",
+                                 "{\"agentsOrigins\":\"*\"}", "{\"agentsOrigins\":\"https://a\\r\\nX: y\"}"};
+            for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); ++i) {
+                tr_jv_t *v = tr_json_parse(bad[i], strlen(bad[i]));
+                assert(v && !tr_settings_apply_server(v, &s));
+                tr_json_free(v);
+            }
+        }
         /* AI agents: closed until turned on, never open to Direct Network, and only for our own clients. */
         {
             const struct { bool on, direct, header; const char *method, *path; int status; } cases[] = {
@@ -402,6 +415,26 @@ int main(void) {
                              "GET %s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nX-TailRemote: 1\r\nCookie: tr_auth=%s\r\n"
                              "Connection: close\r\n\r\n", cases[i].path, (unsigned)port, host->direct_token);
                 assert(send_http(port, req).status == cases[i].status);
+            }
+            /* A page listed in the settings reaches the agent routes across origins, and nothing else. */
+            atomic_store(&host->server_agents, true);
+            pthread_mutex_lock(&host->mu);
+            snprintf(host->agents_origins, sizeof(host->agents_origins), "https://other.example");
+            pthread_mutex_unlock(&host->mu);
+            const struct { const char *method, *path, *origin; int status; } cross[] = {
+                {"OPTIONS", "/api/agents/sessions", "https://other.example", 204},
+                {"GET", "/api/agents", "https://other.example", 200},
+                {"POST", "/api/agents/sessions", "https://other.example", 400},
+                {"POST", "/api/agents/sessions", "https://evil.example", 403},
+                {"POST", "/api/settings", "https://other.example", 403},
+            };
+            for (size_t i = 0; i < sizeof(cross) / sizeof(*cross); ++i) {
+                snprintf(req, sizeof(req),
+                         "%s %s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nOrigin: %s\r\nX-TailRemote: 1\r\n%s: %s\r\n"
+                         "Content-Length: 0\r\nConnection: close\r\n\r\n",
+                         cross[i].method, cross[i].path, (unsigned)main_port, cross[i].origin, TR_LOCAL_KEY_HEADER,
+                         host->local_key);
+                assert(send_http(main_port, req).status == cross[i].status);
             }
             tr_server_settings_t agents = {.agents = true};
             assert(tr_settings_save_server(&agents));

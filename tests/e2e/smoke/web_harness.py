@@ -278,7 +278,7 @@ class SmokeHTTPHandler(http.server.SimpleHTTPRequestHandler):
             return
         if path == "/api/agents/sessions":
             self._send_json({"sessions": [
-                {"id": f"s{i}", "agent": "claude", "title": title, "cwd": "/work", "updated": 1, "status": "closed"}
+                {"id": f"00000000-0000-4000-8000-00000000000{i}", "agent": "claude", "title": title, "cwd": "/work", "updated": 1, "status": "closed"}
                 for i, title in enumerate(["First", "Second"])]})
             return
         if path.endswith("/terminal") and path.startswith("/api/agents/"):
@@ -327,7 +327,7 @@ class SmokeHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 body = {}
         if self.path.startswith("/api/agents/"):
             self.race_hooks.setdefault("agent_posts", []).append((self.path, body))
-            self._send_json({"id": "s0"})
+            self._send_json({"id": "00000000-0000-4000-8000-000000000000"})
             return
         path = urllib.parse.urlsplit(self.path).path
         if path == "/api/offer":

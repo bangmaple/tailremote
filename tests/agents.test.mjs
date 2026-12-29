@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { groupSessions, messageView } from '../web/agents/agents.js';
+import { groupSessions, messageView, keyOf, parseHosts, cleanReply } from '../web/agents/agents.js';
 
 const sessions = [
   { id: 'a', agent: 'claude', title: 'Fix login', cwd: '/x', status: 'busy' },
@@ -33,4 +33,18 @@ test('messageView only ever sets text', () => {
   } finally { delete globalThis.document; }
   assert.equal(made.at(-1).textContent, '<img onerror=x>');
   assert.equal(made[1].textContent, 'Agent · Used Bash');
+});
+
+test('keeps only https addresses of other computers, and names their sessions', () => {
+  assert.deepEqual(parseHosts('https://a.ts.net:7443/x\nhttp://b\njunk https://me', 'https://me'), ['https://a.ts.net:7443']);
+  assert.equal(keyOf({ id: 'i' }), 'i');
+  assert.equal(keyOf({ id: 'i', host: 'https://a' }), 'i@https://a');
+});
+
+test('drops ids and agents another computer must not put into request paths', () => {
+  const good = { id: '11111111-1111-4111-8111-111111111111', agent: 'claude' };
+  const reply = cleanReply([{ id: 'claude', installed: true, profiles: [] }, { id: 'x@y', installed: true }],
+    [good, { id: 'x@/api/update/install?', agent: 'codex' }, { ...good, agent: 'constructor' }], 'https://a');
+  assert.deepEqual(reply.agents, ['claude']);
+  assert.deepEqual(reply.sessions, [{ ...good, host: 'https://a' }]);
 });

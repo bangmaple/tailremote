@@ -555,6 +555,28 @@ const char *const tr_server_switch_names[TR_SERVER_SWITCH_COUNT] = {
     "sound", "input", "microphone", "camera", "clipboard", "files",
 };
 
+/* "https://name[:port]" entries only: a page path, a wildcard or plain HTTP is refused. */
+static bool valid_origins(const char *list) {
+    for (const char *p = list; *p;) {
+        if (*p == ' ') { ++p; continue; }
+        if (strncmp(p, "https://", 8)) return false;
+        size_t n = strspn(p + 8, "abcdefghijklmnopqrstuvwxyz0123456789.-:");
+        if (!n || (p[8 + n] && p[8 + n] != ' ')) return false;
+        p += 8 + n;
+    }
+    return true;
+}
+
+bool tr_settings_origin_listed(const char *list, const char *origin) {
+    size_t len = origin ? strlen(origin) : 0;
+    for (const char *p = list; len && *p;) {
+        size_t n = strcspn(p, " ");
+        if (n == len && !memcmp(p, origin, len)) return true;
+        p += n + (p[n] == ' ');
+    }
+    return false;
+}
+
 bool tr_settings_apply_server(const tr_jv_t *obj, tr_server_settings_t *out) {
     if (!tr_jv_is_obj(obj)) return false;
     tr_server_settings_t next = *out;
@@ -582,6 +604,12 @@ bool tr_settings_apply_server(const tr_jv_t *obj, tr_server_settings_t *out) {
         if (!tr_jv_is_bool(v)) return false;
         next.agents = tr_jv_bool(v, false);
     }
+    v = tr_jv_get(obj, "agentsOrigins");
+    if (v) {
+        const char *list = tr_jv_str(v, "");
+        if (!tr_jv_is_str(v) || strlen(list) >= sizeof(next.agents_origins) || !valid_origins(list)) return false;
+        snprintf(next.agents_origins, sizeof(next.agents_origins), "%s", list);
+    }
     *out = next;
     return true;
 }
@@ -593,6 +621,7 @@ void tr_settings_write_server(tr_jb_t *jb, const tr_server_settings_t *s) {
         tr_jb_kv_bool(jb, tr_server_switch_names[i], (s->off & (1u << i)) == 0);
     }
     tr_jb_kv_bool(jb, "agents", s->agents);
+    tr_jb_kv_str(jb, "agentsOrigins", s->agents_origins);
 }
 
 void tr_settings_load_server(tr_server_settings_t *out) {

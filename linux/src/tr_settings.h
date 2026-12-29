@@ -60,9 +60,12 @@ typedef struct {
     int max_bitrate_mbps; /* 1..50; 0 = no limit */
     unsigned off;         /* TR_OFF_* */
     bool agents;          /* viewers may read AI agent conversations */
+    char agents_origins[1024]; /* other hosts' pages that may use the agent routes, space separated */
 } tr_server_settings_t;
 
 /* Applies the known keys of `obj` to `out`. False, with `out` unchanged, when a value is not valid. */
+/* True when `origin` is one of the space separated `list`. */
+bool tr_settings_origin_listed(const char *list, const char *origin);
 bool tr_settings_apply_server(const tr_jv_t *obj, tr_server_settings_t *out);
 void tr_settings_write_server(tr_jb_t *jb, const tr_server_settings_t *s);
 void tr_settings_load_server(tr_server_settings_t *out);

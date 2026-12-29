@@ -314,7 +314,7 @@ void tr_agents_write_sessions(tr_jb_t *jb, const char *home) {
     live_t *live = malloc(sizeof(*live) * MAX_LIVE);
     int live_count = live ? find_live(home, live) : 0;
     char *buf = malloc(PAGE_WINDOW);
-    char terminals[MAX_LIVE * (ID_LEN + 1)];
+    char terminals[64u << 10];
     tr_agents_term_list(terminals, sizeof(terminals));
     tr_jb_obj_begin(jb);
     tr_jb_kv_arr_begin(jb, "sessions");
@@ -347,6 +347,23 @@ void tr_agents_write_sessions(tr_jb_t *jb, const char *home) {
         tr_jb_kv_int(jb, "updated", (int64_t)s->updated);
         tr_jb_kv_str(jb, "status", running == &none ? "closed" : running->busy ? "busy" : "idle");
         tr_jb_kv_bool(jb, "terminal", strstr(terminals, s->id) != NULL);
+        tr_jb_obj_end(jb);
+    }
+    /* Codex and Antigravity: no history is read, so only their running terminals show. */
+    for (char *line = terminals, *end; (end = strchr(line, '\n')); line = end + 1) {
+        char id[ID_LEN + 1], agent[16], cwd[PATH_MAX];
+        long long created;
+        *end = '\0';
+        if (sscanf(line, "%36[^\t]\t%15[^\t]\t%lld\t%4095[^\n]", id, agent, &created, cwd) != 4 ||
+            !tr_agents_valid_id(id) || (strcmp(agent, "codex") && strcmp(agent, "antigravity"))) continue;
+        tr_jb_obj_begin(jb);
+        tr_jb_kv_str(jb, "id", id);
+        tr_jb_kv_str(jb, "agent", agent);
+        tr_jb_kv_str(jb, "title", agent[0] == 'c' ? "Codex" : "Antigravity");
+        tr_jb_kv_str(jb, "cwd", cwd);
+        tr_jb_kv_int(jb, "updated", (int64_t)created);
+        tr_jb_kv_str(jb, "status", "idle");
+        tr_jb_kv_bool(jb, "terminal", true);
         tr_jb_obj_end(jb);
     }
     tr_jb_arr_end(jb);

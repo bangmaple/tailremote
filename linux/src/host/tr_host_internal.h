@@ -188,6 +188,7 @@ struct tr_host {
     /* Server settings; atomics, because every input event reads them. */
     atomic_uint server_off;
     atomic_bool server_agents;
+    char agents_origins[1024]; /* guarded by mu */
     atomic_int server_max_fps;
     atomic_int server_max_mbps;
 };
@@ -208,7 +209,7 @@ void tr_host_server_settings_set(tr_host_t *host, const tr_server_settings_t *s)
 void tr_host_handle_settings(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
 
 /* tr_host_agents.c */
-void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
+void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req, const char *cors);
 
 /* tr_host.c */
 uint64_t tr_host_now_ms(void);

@@ -20,11 +20,12 @@ bool tr_agents_is_live(const char *home, const char *id);
 
 /* Terminals: tmux sessions on a socket of their own, each named after its conversation.
  * `id` NULL = new conversation, else resume it. Writes the id used to `out` (37 bytes).
- * Returns 200, 400, 404, 409 (open in another program) or 500. */
-int tr_agents_term_start(const char *home, const char *path, const char *profile, const char *id,
+ * Returns 200, 400, 404, 409 (open in another program) or 500.
+ * `agent` is "claude", "codex" or "antigravity"; only Claude has profiles and can resume. */
+int tr_agents_term_start(const char *home, const char *path, const char *agent, const char *profile, const char *id,
                          const char *cwd, char *out);
 bool tr_agents_term_exists(const char *id);
-/* The ids that have a terminal, one per line. */
+/* One line per terminal: id, agent, start time and folder, tab separated. */
 void tr_agents_term_list(char *out, size_t cap);
 /* Adds {"screen","x","y","cols","rows"}; `screen` keeps the colour escapes. */
 int tr_agents_term_screen(tr_jb_t *jb, const char *id);

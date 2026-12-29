@@ -77,11 +77,11 @@ static void test_terminal(void) {
     assert(chmod(at("fake/claude"), 0700) == 0);
     char path[600], id[37];
     snprintf(path, sizeof(path), "%s:/usr/bin:/bin", at("fake"));
-    assert(tr_agents_term_start(home, path, ".claude-none", NULL, home, id) == 400);
-    assert(tr_agents_term_start(home, path, ".claude", "x", home, id) == 400);
-    assert(tr_agents_term_start(home, path, ".claude", NULL, "relative", id) == 400);
-    assert(tr_agents_term_start(home, path, ".claude", NULL, "/tmp/#(id)", id) == 400);
-    assert(tr_agents_term_start(home, path, ".claude", NULL, home, id) == 200 && tr_agents_valid_id(id));
+    assert(tr_agents_term_start(home, path, "claude", ".claude-none", NULL, home, id) == 400);
+    assert(tr_agents_term_start(home, path, "claude", ".claude", "x", home, id) == 400);
+    assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, "relative", id) == 400);
+    assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, "/tmp/#(id)", id) == 400);
+    assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, home, id) == 200 && tr_agents_valid_id(id));
     assert(tr_agents_term_exists(id));
     assert(tr_agents_term_resize(id, 120, 40) == 200 && tr_agents_term_resize(id, 1, 1) == 400);
     assert(tr_agents_term_input(id, "Ti\xe1\xba\xbfng $(id);\r") == 200);
@@ -107,6 +107,21 @@ static void test_terminal(void) {
     assert(tr_agents_term_input(id, "\rpadpadpadpadpadEsc to cancel\r") == 200);
     usleep(300000);
     assert(tr_agents_term_message(id, "yes") == 409);
+    char other[37];
+    put("fake/codex", "#!/bin/sh\nexec cat\n");
+    assert(chmod(at("fake/codex"), 0700) == 0);
+    assert(tr_agents_term_start(home, path, "shell", "", NULL, home, other) == 400);
+    assert(tr_agents_term_start(home, path, "codex", "", NULL, home, other) == 200);
+    assert(tr_agents_term_message(other, "hello") == 403);
+    tr_jb_init(&jb, 256);
+    tr_agents_write_sessions(&jb, home);
+    tr_jv_t *all = take(&jb);
+    const tr_jv_t *rows = tr_jv_get(all, "sessions");
+    bool listed = false;
+    for (size_t i = 0; i < tr_jv_len(rows); ++i)
+        listed |= !strcmp(field(tr_jv_at(rows, i), "id"), other) && !strcmp(field(tr_jv_at(rows, i), "agent"), "codex");
+    assert(listed && tr_agents_term_stop(other) == 200);
+    tr_json_free(all);
     assert(tr_agents_term_stop(id) == 200 && !tr_agents_term_exists(id) && tr_agents_term_stop(id) == 404);
 }
 

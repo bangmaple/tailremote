@@ -369,11 +369,31 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
         }
     }
 
+    /* The pages of hosts listed in the settings may use the agent routes, and nothing else. */
+    bool agent_route = strcmp(req->path, "/api/agents") == 0 || strncmp(req->path, "/api/agents/", 12) == 0;
+    char cors[1200] = "";
+    const char *page = tailhttp_header(req, "Origin");
+    if (agent_route && !is_direct_req && atomic_load(&host->server_agents) && page) {
+        pthread_mutex_lock(&host->mu);
+        if (tr_settings_origin_listed(host->agents_origins, page))
+            snprintf(cors, sizeof(cors), "Access-Control-Allow-Origin: %s\r\nVary: Origin\r\n", page);
+        pthread_mutex_unlock(&host->mu);
+    }
+    if (cors[0] && strcmp(req->method, "OPTIONS") == 0) {
+        char preflight[1500];
+        snprintf(preflight, sizeof(preflight),
+                 "%sAccess-Control-Allow-Methods: GET, POST\r\n"
+                 "Access-Control-Allow-Headers: Content-Type, X-TailRemote\r\n"
+                 "Access-Control-Allow-Private-Network: true\r\n", cors);
+        tailhttp_send_bytes(conn, 204, "text/plain", "", 0, preflight);
+        return;
+    }
+
     /* Enforce Origin match on state-changing API requests */
     if (strcmp(req->method, "POST") == 0 || strcmp(req->method, "DELETE") == 0 ||
         strcmp(req->method, "PUT") == 0 || strcmp(req->method, "PATCH") == 0) {
         const char *origin = tailhttp_header(req, "Origin");
-        if (!tailhttp_origin_matches(origin, expected_origin)) {
+        if (!cors[0] && !tailhttp_origin_matches(origin, expected_origin)) {
             tailhttp_send_error(conn, 403, "Open this action from TailRemote.", NULL, false);
             return;
         }
@@ -530,7 +550,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
             tailhttp_send_error(conn, 403, "Tailnet access required.", NULL, false);
             return;
         }
-        tr_host_handle_agents(host, conn, req);
+        tr_host_handle_agents(host, conn, req, cors);
         return;
     }
 
