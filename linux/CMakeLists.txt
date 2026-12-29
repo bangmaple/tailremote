@@ -153,6 +153,7 @@ set(TR_LINUX_SOURCES
   src/host/tr_host_settings.c
   src/host/tr_host_agents.c
   src/tr_agents.c
+  src/tr_agents_term.c
   src/host/tr_update.c
   src/capture/tr_capture_hypr.c
   src/capture/tr_capture_displays.c
@@ -619,7 +620,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_sway_displays PRIVATE pthread)
   add_test(NAME test_sway_displays COMMAND test_sway_displays)
 
-  add_executable(test_agents tests/test_agents.c src/tr_agents.c src/tr_json.c)
+  add_executable(test_agents tests/test_agents.c src/tr_agents.c src/tr_agents_term.c src/tr_json.c)
   target_include_directories(test_agents PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_compile_definitions(test_agents PRIVATE _GNU_SOURCE)
   target_compile_options(test_agents PRIVATE
@@ -636,6 +637,7 @@ if(BUILD_TESTING)
     src/host/tr_host_settings.c
     src/host/tr_host_agents.c
     src/tr_agents.c
+    src/tr_agents_term.c
     src/mdns/tr_mdns.c
     ${TR_WOL_SOURCES}
     src/util/tr_curl.c

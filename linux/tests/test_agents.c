@@ -69,6 +69,37 @@ static const tr_jv_t *session(const tr_jv_t *root, const char *id) {
 
 static const char *field(const tr_jv_t *v, const char *key) { return tr_jv_str(tr_jv_get(v, key), ""); }
 
+/* A stand-in "claude" that echoes what it gets, on a tmux server below the test home. */
+static void test_terminal(void) {
+    assert(setenv("TMUX_TMPDIR", home, 1) == 0 && unsetenv("INVOCATION_ID") == 0 && unsetenv("TMUX") == 0);
+    assert(mkdir(at("fake"), 0700) == 0);
+    put("fake/claude", "#!/bin/sh\necho \"args $*\"\nexec cat\n");
+    assert(chmod(at("fake/claude"), 0700) == 0);
+    char path[600], id[37];
+    snprintf(path, sizeof(path), "%s:/usr/bin:/bin", at("fake"));
+    assert(tr_agents_term_start(home, path, ".claude-none", NULL, home, id) == 400);
+    assert(tr_agents_term_start(home, path, ".claude", "x", home, id) == 400);
+    assert(tr_agents_term_start(home, path, ".claude", NULL, "relative", id) == 400);
+    assert(tr_agents_term_start(home, path, ".claude", NULL, "/tmp/#(id)", id) == 400);
+    assert(tr_agents_term_start(home, path, ".claude", NULL, home, id) == 200 && tr_agents_valid_id(id));
+    assert(tr_agents_term_exists(id));
+    assert(tr_agents_term_resize(id, 120, 40) == 200 && tr_agents_term_resize(id, 1, 1) == 400);
+    assert(tr_agents_term_input(id, "Ti\xe1\xba\xbfng $(id);\r") == 200);
+    usleep(500000);
+    tr_jb_t jb;
+    tr_jb_init(&jb, 256);
+    assert(tr_agents_term_screen(&jb, id) == 200);
+    tr_jv_t *v = take(&jb);
+    const char *screen = tr_jv_str(tr_jv_get(v, "screen"), "");
+    assert(strstr(screen, "--session-id") && strstr(screen, "Ti\xe1\xba\xbfng $(id);"));
+    assert(tr_jv_i64(tr_jv_get(v, "cols"), 0) == 120);
+    tr_json_free(v);
+    static char paste[40001];
+    memset(paste, 'a', 40000);
+    assert(tr_agents_term_input(id, paste) == 200);
+    assert(tr_agents_term_stop(id) == 200 && !tr_agents_term_exists(id) && tr_agents_term_stop(id) == 404);
+}
+
 int main(void) {
     assert(mkdtemp(home));
     const char *dirs[] = {".claude", ".claude/projects", ".claude/projects/p", ".claude/sessions", ".claude-work",
@@ -185,6 +216,7 @@ int main(void) {
     assert(!strcmp(field(session(v, A), "status"), "busy") && !strcmp(field(session(v, B), "status"), "closed"));
     tr_json_free(v);
 
+    test_terminal();
     char cmd[128];
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", home);
     assert(system(cmd) == 0);

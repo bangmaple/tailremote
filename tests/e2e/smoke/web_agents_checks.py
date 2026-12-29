@@ -25,6 +25,12 @@ def run_agents_page_check(cdp, base_url, wait_until):
           document.documentElement.scrollWidth <= innerWidth]""", sid)
         if state != ["older", True, True, "none", True]:
             raise RuntimeError(f"Agents page check failed: {state!r}")
+        cdp.evaluate("document.getElementById('terminal').click()", sid)
+        wait("document.querySelector('.xterm-rows')?.textContent.includes('red')")
+        cdp.evaluate("document.querySelector('[data-key=enter]').click()", sid)
+        wait("!document.getElementById('stop').hidden")
+        cdp.evaluate("document.getElementById('terminal').click()", sid)
+        wait("document.getElementById('term').hidden && !document.getElementById('scroll').hidden")
         cdp.evaluate("document.getElementById('toList').click()", sid)
         wait("getComputedStyle(document.getElementById('list')).display !== 'none'")
     finally:

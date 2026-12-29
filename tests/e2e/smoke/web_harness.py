@@ -273,12 +273,16 @@ class SmokeHTTPHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json(self.status_state)
             return
         if path == "/api/agents":
-            self._send_json({"agents": [{"id": "claude", "installed": True, "profiles": []}]})
+            self._send_json({"agents": [{"id": "claude", "installed": True,
+                                          "profiles": [{"name": "default", "dir": ".claude"}]}]})
             return
         if path == "/api/agents/sessions":
             self._send_json({"sessions": [
                 {"id": f"s{i}", "agent": "claude", "title": title, "cwd": "/work", "updated": 1, "status": "closed"}
                 for i, title in enumerate(["First", "Second"])]})
+            return
+        if path.endswith("/terminal") and path.startswith("/api/agents/"):
+            self._send_json({"screen": "hello \x1b[31mred\x1b[0m\n", "x": 0, "y": 1, "cols": 40, "rows": 10})
             return
         if path.startswith("/api/agents/sessions/"):
             older = "before=0" not in self.path
@@ -321,6 +325,10 @@ class SmokeHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 body = json.loads(raw.decode("utf-8"))
             except ValueError:
                 body = {}
+        if self.path.startswith("/api/agents/"):
+            self.race_hooks.setdefault("agent_posts", []).append((self.path, body))
+            self._send_json({"id": "s0"})
+            return
         path = urllib.parse.urlsplit(self.path).path
         if path == "/api/offer":
             self.offer_requests.append(body)

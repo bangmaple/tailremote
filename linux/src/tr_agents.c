@@ -85,14 +85,21 @@ static int find_folders(const char *home, const char *name, char (*out)[PATH_MAX
     return count;
 }
 
-static bool on_path(const char *program, const char *path) {
+bool tr_agents_has_profile(const char *home, const char *dir) {
+    profile_t profiles[MAX_PROFILES];
+    for (int i = 0, n = find_profiles(home, profiles); i < n; ++i)
+        if (dir && !strcmp(profiles[i].dir, dir)) return true;
+    return false;
+}
+
+bool tr_agents_find_program(const char *program, const char *path, char *out, size_t cap) {
     for (const char *p = path ? path : ""; *p;) {
         size_t len = strcspn(p, ":");
         char file[PATH_MAX];
         struct stat st;
         int n = snprintf(file, sizeof(file), "%.*s/%s", (int)len, p, program);
-        if (len && n > 0 && (size_t)n < sizeof(file) && stat(file, &st) == 0 && S_ISREG(st.st_mode) &&
-            access(file, X_OK) == 0) return true;
+        if (*p == '/' && n > 0 && (size_t)n < sizeof(file) && stat(file, &st) == 0 && S_ISREG(st.st_mode) &&
+            access(file, X_OK) == 0) return snprintf(out, cap, "%s", file) < (int)cap;
         p += len + (p[len] == ':');
     }
     return false;
@@ -105,7 +112,8 @@ void tr_agents_write_list(tr_jb_t *jb, const char *home, const char *path) {
     for (size_t i = 0; i < sizeof(agents) / sizeof(*agents); ++i) {
         tr_jb_obj_begin(jb);
         tr_jb_kv_str(jb, "id", agents[i][0]);
-        tr_jb_kv_bool(jb, "installed", on_path(agents[i][1], path));
+        char program[PATH_MAX];
+        tr_jb_kv_bool(jb, "installed", tr_agents_find_program(agents[i][1], path, program, sizeof(program)));
         tr_jb_kv_arr_begin(jb, "profiles");
         if (i == 0) {
             profile_t profiles[MAX_PROFILES];
@@ -189,6 +197,14 @@ static int find_live(const char *home, live_t *out) {
     }
     free(folders);
     return count;
+}
+
+bool tr_agents_is_live(const char *home, const char *id) {
+    live_t *live = malloc(sizeof(*live) * MAX_LIVE);
+    bool found = false;
+    for (int i = 0, n = live ? find_live(home, live) : 0; i < n; ++i) found |= !strcmp(live[i].id, id);
+    free(live);
+    return found;
 }
 
 static int open_project(const char *store, const char *project) {
@@ -298,6 +314,8 @@ void tr_agents_write_sessions(tr_jb_t *jb, const char *home) {
     live_t *live = malloc(sizeof(*live) * MAX_LIVE);
     int live_count = live ? find_live(home, live) : 0;
     char *buf = malloc(PAGE_WINDOW);
+    char terminals[MAX_LIVE * (ID_LEN + 1)];
+    tr_agents_term_list(terminals, sizeof(terminals));
     tr_jb_obj_begin(jb);
     tr_jb_kv_arr_begin(jb, "sessions");
     for (size_t i = 0; buf && i < count && i < MAX_SESSIONS; ++i) {
@@ -328,6 +346,7 @@ void tr_agents_write_sessions(tr_jb_t *jb, const char *home) {
         tr_jb_kv_str(jb, "cwd", cwd);
         tr_jb_kv_int(jb, "updated", (int64_t)s->updated);
         tr_jb_kv_str(jb, "status", running == &none ? "closed" : running->busy ? "busy" : "idle");
+        tr_jb_kv_bool(jb, "terminal", strstr(terminals, s->id) != NULL);
         tr_jb_obj_end(jb);
     }
     tr_jb_arr_end(jb);

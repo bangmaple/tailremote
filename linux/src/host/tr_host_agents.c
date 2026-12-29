@@ -2,6 +2,7 @@
 #include "tr_agents.h"
 
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -13,7 +14,48 @@ static void send_value(tailhttp_conn_t *conn, tr_jb_t *jb) {
     free(json);
 }
 
-/* Read only. Conversations can hold secrets, so these routes are off by default. Like every switch, a tailnet viewer can turn them on. */
+/* POST sessions = start or resume; sessions/<id>/terminal = keys and size; sessions/<id>/stop. */
+static int change(tr_jb_t *jb, const tailhttp_req_t *req, const char *home, const char *path) {
+    static const char sessions[] = "/api/agents/sessions";
+    if (strncmp(req->path, sessions, sizeof(sessions) - 1)) return 404;
+    const char *rest = req->path + sizeof(sessions) - 1;
+    tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
+    int status = 404;
+    if (!*rest) {
+        char id[37] = "";
+        const char *resume = tr_jv_str(tr_jv_get(body, "id"), "");
+        status = tr_agents_term_start(home, path, tr_jv_str(tr_jv_get(body, "profile"), ""), *resume ? resume : NULL,
+                                      tr_jv_str(tr_jv_get(body, "cwd"), ""), id);
+        if (status == 200) {
+            fprintf(stderr, "[agents] %s %s session %s\n", req->peer_ip, *resume ? "resumed" : "started", id);
+            tr_jb_obj_begin(jb);
+            tr_jb_kv_str(jb, "id", id);
+            tr_jb_obj_end(jb);
+        }
+    } else if (*rest == '/') {
+        const char *slash = strchr(rest + 1, '/');
+        char id[64] = "";
+        if (slash && (size_t)(slash - rest - 1) < sizeof(id)) memcpy(id, rest + 1, (size_t)(slash - rest - 1));
+        if (slash && !strcmp(slash, "/stop")) {
+            status = tr_agents_term_stop(id);
+            if (status == 200) fprintf(stderr, "[agents] %s stopped session %s\n", req->peer_ip, id);
+        } else if (slash && !strcmp(slash, "/terminal")) {
+            int cols = (int)tr_jv_i64(tr_jv_get(body, "cols"), 0), rows = (int)tr_jv_i64(tr_jv_get(body, "rows"), 0);
+            const char *input = tr_jv_str(tr_jv_get(body, "input"), "");
+            status = cols || rows ? tr_agents_term_resize(id, cols, rows) : 200;
+            if (status == 200 && *input) status = tr_agents_term_input(id, input);
+        }
+        if (status == 200) {
+            tr_jb_obj_begin(jb);
+            tr_jb_obj_end(jb);
+        }
+    }
+    tr_json_free(body);
+    return status;
+}
+
+/* Conversations can hold secrets and a terminal can run any command, so these routes are off by default.
+ * Like every switch, a tailnet viewer can turn them on. */
 void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
     static const char sessions[] = "/api/agents/sessions/";
     if (!tailhttp_header(req, "X-TailRemote")) {
@@ -25,18 +67,21 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
         return;
     }
     const char *home = getenv("HOME");
-    if (strcmp(req->method, "GET") || !home || !home[0]) {
+    bool post = !strcmp(req->method, "POST");
+    if ((!post && strcmp(req->method, "GET")) || !home || !home[0]) {
         tailhttp_send_error(conn, 404, "Endpoint not implemented", NULL, false);
         return;
     }
     tr_jb_t jb;
     tr_jb_init(&jb, 4096);
     int status = 404;
-    if (!strcmp(req->path, "/api/agents")) {
-        /* A user service often lacks the folder where the agents install themselves. */
-        const char *path = getenv("PATH");
-        char search[2 * PATH_MAX];
-        snprintf(search, sizeof(search), "%s/.local/bin:%s", home, path ? path : "");
+    /* A user service often lacks the folder where the agents install themselves. */
+    const char *path = getenv("PATH");
+    char search[2 * PATH_MAX];
+    snprintf(search, sizeof(search), "%s/.local/bin:%s", home, path ? path : "");
+    if (post) {
+        status = change(&jb, req, home, search);
+    } else if (!strcmp(req->path, "/api/agents")) {
         tr_agents_write_list(&jb, home, search);
         status = 200;
     } else if (!strcmp(req->path, "/api/agents/sessions")) {
@@ -50,6 +95,10 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
             tailhttp_query_param(req, "before", before, sizeof(before));
             bool number = strspn(before, "0123456789") == strlen(before);
             status = number ? tr_agents_write_messages(&jb, home, name, strtoull(before, NULL, 10)) : 400;
+        } else if (slash && !strcmp(slash, "/terminal")) {
+            char name[64] = "";
+            if ((size_t)(slash - id) < sizeof(name)) memcpy(name, id, (size_t)(slash - id));
+            status = tr_agents_term_screen(&jb, name);
         }
     }
     if (status == 200) {
@@ -57,5 +106,10 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
         return;
     }
     tr_jb_free(&jb);
-    tailhttp_send_error(conn, status, status == 400 ? "Invalid request." : "Not found.", NULL, false);
+    tailhttp_send_error(conn, status,
+                        status == 400   ? "Invalid request."
+                        : status == 409 ? "This session is open in another program. Close it there first."
+                        : status == 500 ? "Could not start the terminal."
+                                        : "Not found.",
+                        NULL, false);
 }

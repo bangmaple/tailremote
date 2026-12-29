@@ -3,6 +3,7 @@
 #include "tr_json.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* Reads the AI agents and their saved sessions below a home folder. Never writes there.
@@ -12,3 +13,22 @@ void tr_agents_write_sessions(tr_jb_t *jb, const char *home);
 /* `before` is the byte offset where the previous page began; 0 = newest. Returns 200, 400 or 404. */
 int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, uint64_t before);
 bool tr_agents_valid_id(const char *id);
+bool tr_agents_has_profile(const char *home, const char *dir);
+bool tr_agents_find_program(const char *program, const char *path, char *out, size_t cap);
+/* A Claude Code process has this session open. */
+bool tr_agents_is_live(const char *home, const char *id);
+
+/* Terminals: tmux sessions on a socket of their own, each named after its conversation.
+ * `id` NULL = new conversation, else resume it. Writes the id used to `out` (37 bytes).
+ * Returns 200, 400, 404, 409 (open in another program) or 500. */
+int tr_agents_term_start(const char *home, const char *path, const char *profile, const char *id,
+                         const char *cwd, char *out);
+bool tr_agents_term_exists(const char *id);
+/* The ids that have a terminal, one per line. */
+void tr_agents_term_list(char *out, size_t cap);
+/* Adds {"screen","x","y","cols","rows"}; `screen` keeps the colour escapes. */
+int tr_agents_term_screen(tr_jb_t *jb, const char *id);
+/* `text` is what a terminal would send: keys, pastes and control bytes. */
+int tr_agents_term_input(const char *id, const char *text);
+int tr_agents_term_resize(const char *id, int cols, int rows);
+int tr_agents_term_stop(const char *id);
