@@ -114,6 +114,12 @@ void Session::closeSession() {
     input_.close();
 }
 
+void Session::setSoundAllowed(bool allowed) {
+    if (soundAllowed_.exchange(allowed, std::memory_order_acq_rel) == allowed) return;
+    std::lock_guard lock(negotiation_);
+    if (transport_) syncAudioLocked(audioWanted_);
+}
+
 void Session::setVideoHeld(bool held) {
     if (videoHeld_.exchange(held, std::memory_order_acq_rel) && !held)
         stats->forceKeyFrame.store(true, std::memory_order_release);
@@ -170,6 +176,7 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) 
     self->peerEventCount_.fetch_add(1, std::memory_order_relaxed);
     const bool isInput = (data[0] >= 0x01 && data[0] <= 0x09) ||
                          std::string_view(reinterpret_cast<const char*>(data), len) == "sas";
+    if (isInput && self->input_.blocked()) return; // dropped input is not a person at work
     if (isInput && self->inputFilter_ && !self->inputFilter_(data, len, self->input_.buttonHeld())) return;
     if (data[0] >= 0x01 && data[0] <= 0x09) {
         self->input_.receiveBinary(data, len);
@@ -261,7 +268,8 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
 }
 
 void Session::syncAudioLocked(bool wantAudio) {
-    if (wantAudio) {
+    audioWanted_ = wantAudio;
+    if (wantAudio && soundAllowed_.load(std::memory_order_acquire)) {
         if (!loopback_.running()) {
             loopback_.start([this](const uint8_t* opusData, size_t len, uint32_t rtpTs48k) {
                 if (closed_.load(std::memory_order_acquire) ||

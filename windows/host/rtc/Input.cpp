@@ -383,6 +383,10 @@ void Input::setBlocked(bool blocked) {
     if (blocked && !blocked_) releaseLocked();
     blocked_ = blocked;
 }
+bool Input::blocked() const {
+    std::lock_guard lock(mutex_);
+    return blocked_;
+}
 void Input::release() {
     std::lock_guard lock(mutex_);
     releaseLocked();

@@ -24,6 +24,7 @@ public:
     void release();
     // While blocked, frames are dropped; blocking releases every held key and button.
     void setBlocked(bool blocked);
+    bool blocked() const;
     bool buttonHeld() { std::lock_guard lock(mutex_); return buttons_ != 0; }
     void close();
 private:
@@ -41,7 +42,7 @@ private:
     RECT bounds_;
     InputSink sink_ = nullptr;
     void* sinkCtx_ = nullptr;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     uint64_t keys_[4]{};
     uint8_t buttons_ = 0;
     uint32_t lastPointerSeq_ = 0;

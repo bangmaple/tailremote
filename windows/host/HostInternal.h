@@ -1,5 +1,6 @@
 #pragma once
 #include "AiControl.h"
+#include "Devices.h"
 #include "DirectNetwork.h"
 #include "rtc/Session.h"
 #include "Tailnet.h"
@@ -51,6 +52,7 @@ struct HostState {
     Transfer transfer;
     updater::RemoteManager updaterMgr;
     AiControl ai;                  // declared before sessions: their input filters use it
+    Devices devices;
     std::mutex syncMutex;
     std::mutex aiSessionMutex;
     std::weak_ptr<Session> aiSession;
@@ -103,6 +105,10 @@ void registerDirectAuth(http::Server& srv, HostState& state);
 void expireAuthFailures(HostState& state);
 void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state);
 void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state);
+bool nativeClient(const Req& r, Res& res);
+std::string deviceKey(bool direct, const std::string& owner);
+void seeDevice(HostState& state, const std::string& key);
+void registerDeviceRoutes(http::Server& srv, bool isDirect, HostState& state);
 void registerAiRoutes(http::Server& srv, bool isDirect, HostState& state);
 // Applies AI and device state to the live sessions. Call without state.mutex held.
 void syncSessions(HostState& state);

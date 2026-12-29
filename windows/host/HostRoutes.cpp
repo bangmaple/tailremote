@@ -195,6 +195,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                .set("subnet", iface.subnet);
         }
     };
+    registerDeviceRoutes(srv, isDirect, state);
     registerAiRoutes(srv, isDirect, state);
     srv.Get("/api/device", [&, ownerOf, isDirect, writeLanList](const Req& r, Res& res){
         const std::string caller = ownerOf(r);

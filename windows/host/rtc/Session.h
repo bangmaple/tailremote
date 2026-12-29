@@ -79,6 +79,7 @@ public:
     void setInputBlocked(bool blocked) { input_.setBlocked(blocked); }
     // While held, no video is sent.
     void setVideoHeld(bool held);
+    void setSoundAllowed(bool allowed); // per-device switch; works on a live session
 
 private:
     friend struct SessionBitrateTestAccess;
@@ -92,6 +93,8 @@ private:
     void configureStream(int fps, int maxBitrate);
     void startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy, bool hdr = false);
     void syncAudioLocked(bool wantAudio);
+    std::atomic<bool> soundAllowed_{true};
+    bool audioWanted_ = false; // guarded by negotiation_
 
     Rtc& rtc_;
     Display display_;

@@ -20,11 +20,6 @@ void replyAi(HostState& state, Res& res, bool log) {
     state.ai.write(doc.root(), log);
     reply(res, doc);
 }
-bool nativeClient(const Req& r, Res& res) {
-    if (r.get_header_value("X-TailRemote") == "1") return true;
-    replyError(res, "Native client only.", 403);
-    return false;
-}
 void endAiSessions(HostState& state) {
     std::vector<std::shared_ptr<Session>> ended;
     {
@@ -48,6 +43,12 @@ std::optional<double> unitValue(JsonVal v, bool& ok) {
     return n;
 }
 } // namespace
+
+bool nativeClient(const Req& r, Res& res) {
+    if (r.get_header_value("X-TailRemote") == "1") return true;
+    replyError(res, "Native client only.", 403);
+    return false;
+}
 
 std::vector<std::shared_ptr<Session>> takeAiSessionsLocked(HostState& state) {
     std::vector<std::shared_ptr<Session>> out;
@@ -82,21 +83,26 @@ void installInputFilter(HostState& state, Session& session, const std::string& i
 
 void syncSessions(HostState& state) {
     std::lock_guard serial(state.syncMutex);
-    struct Row { std::string id; bool ai; std::shared_ptr<Session> session; };
+    struct Row { std::string id, device; bool ai; std::shared_ptr<Session> session; };
     std::vector<Row> rows;
     std::string current;
     {
         std::lock_guard lock(state.mutex);
         current = state.ai.sessionId();
-        for (const auto& [id, active] : state.sessions) rows.push_back({id, active.ai, active.session});
+        for (const auto& [id, active] : state.sessions) rows.push_back({id, deviceKey(active.direct, active.owner), active.ai, active.session});
     }
     bool found = false;
     for (const auto& row : rows) {
-        if (!row.ai) continue;
+        const bool noInput = state.devices.blocked(row.device, "input");
+        row.session->setSoundAllowed(!state.devices.blocked(row.device, "sound"));
+        if (!row.ai) {
+            row.session->setInputBlocked(noInput);
+            continue;
+        }
         const bool mine = row.id == current;
         found |= mine;
         row.session->setVideoHeld(!mine || state.ai.holdsVideo(row.id));
-        row.session->setInputBlocked(!mine || !state.ai.allowsInput(row.id));
+        row.session->setInputBlocked(noInput || !mine || !state.ai.allowsInput(row.id));
         if (mine) {
             std::lock_guard lock(state.aiSessionMutex);
             state.aiSession = row.session;
