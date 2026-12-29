@@ -228,6 +228,7 @@ typedef enum {
     TR_HIT_FOOTER_VERSION,
     TR_HIT_FOOTER_UPDATE,
     TR_HIT_LAUNCH_LOGIN,
+    TR_HIT_SETTINGS,
     TR_HIT_PEER_ACTION, /* peer_index >= 0 */
     TR_HIT_PEER_NAME,   /* peer_index >= 0 */
     TR_HIT_PEER_ROW,    /* peer_index >= 0 */
@@ -278,6 +279,7 @@ typedef struct {
     tr_rect_t footer_version;
     tr_rect_t launch_login_hit;
     tr_rect_t launch_login_box;
+    tr_rect_t settings_hit;
 
     tr_rect_t update_sheet_card;
     tr_rect_t update_sheet_now_btn;

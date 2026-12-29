@@ -502,6 +502,10 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, double scale_x, double scal
                                login_tw + 2.0, l->footer.h,
                                &f_footer, login_hot ? pal->fg : pal->fg_secondary);
 
+        tr_panel_draw_text_box(g, cr, "Settings…", l->settings_hit.x + 14.0, l->footer.y,
+                               l->settings_hit.w - 14.0, l->footer.h, &f_footer,
+                               hovered.kind == TR_HIT_SETTINGS ? pal->fg : pal->fg_secondary);
+
         if (st->update_available && st->update_latest[0]) {
             bool upd_hot = (hovered.kind == TR_HIT_FOOTER_UPDATE);
             bool upd_prs = (pressed.kind == TR_HIT_FOOTER_UPDATE);

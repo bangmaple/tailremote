@@ -88,6 +88,18 @@ static void launch_peer_url(const char *url) {
     tr_panel_open_default_browser(url_buf);
 }
 
+/* The host's own settings page, over the tailnet like any other browser. */
+void tr_panel_action_settings(tr_wl_panel_t *p) {
+    size_t n = strlen(p->state.url);
+    if (!n) {
+        tr_panel_show_toast(p, "Settings need Tailscale to be connected", 2500);
+        return;
+    }
+    char url[300];
+    snprintf(url, sizeof(url), "%s%ssettings/", p->state.url, p->state.url[n - 1] == '/' ? "" : "/");
+    launch_peer_url(url);
+}
+
 typedef struct {
     tr_wl_panel_t *panel;
     bool host_running;

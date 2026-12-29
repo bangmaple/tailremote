@@ -671,6 +671,9 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
     case TR_HIT_LAUNCH_LOGIN:
         action_toggle_launch_at_login(p);
         break;
+    case TR_HIT_SETTINGS:
+        tr_panel_action_settings(p);
+        break;
     case TR_HIT_PEER_NAME:
         action_peer_copy_url(p, hit.peer_index);
         break;

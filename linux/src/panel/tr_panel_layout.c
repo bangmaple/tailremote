@@ -384,6 +384,11 @@ void tr_panel_compute_layout(const tr_gfx_t *g, int w, int h, const tr_panel_sta
         l->footer.y + ((double)TR_FOOTER_H - 24.0) * 0.5,
         88.0, 24.0
     };
+    l->settings_hit = (tr_rect_t){
+        floor(ox + content_w * 0.5 - 40.0),
+        l->footer.y + ((double)TR_FOOTER_H - 24.0) * 0.5,
+        80.0, 24.0
+    };
     double login_w = 114.0;
     l->launch_login_hit = (tr_rect_t){
         ox + content_w - m - login_w,
@@ -510,6 +515,10 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
                      : TR_HIT_FOOTER_VERSION;
         return h;
     }
+    if (rect_contains(l->settings_hit, x, y)) {
+        h.kind = TR_HIT_SETTINGS;
+        return h;
+    }
     if (rect_contains(l->launch_login_hit, x, y)) {
         h.kind = TR_HIT_LAUNCH_LOGIN;
         return h;
@@ -630,6 +639,7 @@ bool tr_panel_focus_target(const tr_layout_t *l, const tr_panel_state_t *st, int
     }
     TARGET(st->update_available && st->update_latest[0] ? TR_HIT_FOOTER_UPDATE : TR_HIT_FOOTER_VERSION,
            l->footer_version, false, -1);
+    TARGET(TR_HIT_SETTINGS, l->settings_hit, false, -1);
     TARGET(TR_HIT_LAUNCH_LOGIN, l->launch_login_hit, false, -1);
     if (l->close_btn.w > 0.0) TARGET(TR_HIT_CLOSE_BTN, l->close_btn, false, -1);
 #undef TARGET
