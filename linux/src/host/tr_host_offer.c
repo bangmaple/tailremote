@@ -438,21 +438,20 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     }
     if (!stopping_now && !session_locked && !direct_revoked && !offer_invalidated) {
         if (s->client_id[0]) {
-            /* Two devices may view at once: keep the newest other one, displace the rest. */
-            const tr_session_t *keep = NULL;
-            for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
-                const tr_session_t *e = host->sessions[i];
-                if (e && strcmp(e->client_id, s->client_id) != 0 &&
-                    (!keep || e->created_ms > keep->created_ms)) keep = e;
-            }
+            /* TR_MAX_VIEWERS devices may view at once; a newcomer past that displaces the oldest. */
             for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
                 tr_session_t *existing = host->sessions[i];
-                if (existing && strcmp(existing->client_id, s->client_id) != 0 &&
-                    strcmp(existing->client_id, keep->client_id) != 0) {
-                    tr_host_detach_session_locked(host, existing);
-                    displaced[displaced_count++] = existing;
+                if (!existing || !strcmp(existing->client_id, s->client_id)) continue;
+                int newer = 0;
+                for (int j = 0; j < TR_MAX_SESSIONS; ++j) {
+                    const tr_session_t *e = host->sessions[j];
+                    if (e && strcmp(e->client_id, s->client_id) && strcmp(e->client_id, existing->client_id) &&
+                        e->created_ms > existing->created_ms) ++newer;
                 }
+                if (newer >= TR_MAX_VIEWERS - 1) displaced[displaced_count++] = existing;
             }
+            /* Detach after choosing, so one removal does not change the count for the next. */
+            for (int i = 0; i < displaced_count; ++i) tr_host_detach_session_locked(host, displaced[i]);
         }
         for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
             if (!host->sessions[i]) {
