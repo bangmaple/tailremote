@@ -400,7 +400,7 @@ export function initSession({
             const diagAfter = await readSessionVideoDiag(pc);
             if (current !== session || firstFrameReady || document.visibilityState !== 'visible' || ov()?.hostUpdating || suppressAutoReconnect) return;
             // The host logs this, because a phone has no console to read.
-            session.why = `no picture: ${JSON.stringify(diagAfter)} video=${video.videoWidth}/${video.readyState}/${video.paused} dc=${channel.readyState} pc=${pc.connectionState}`;
+            session.why = `no picture: ${JSON.stringify(diagAfter)} video=${video.videoWidth}/${video.readyState}/${video.paused} src=${video.srcObject === stream} muted=${video.muted} play=${playError} tracks=${stream.getTracks().map((x) => x.kind[0] + (x.muted ? '-' : '+')).join('')} dc=${channel.readyState} pc=${pc.connectionState}`;
             const hostCodecs = Array.isArray(getHost()?.codecs) ? getHost().codecs : [];
             const hostSupportsH264 = hostCodecs.length === 0 || hostCodecs.includes('H264');
             if (hevcTracker.record({
@@ -463,12 +463,15 @@ export function initSession({
         video.onloadeddata = null;
         markFirstFrameReady();
       };
-      let autoplayBlocked = false;
+      // iOS holds back a stream that wants sound before the page was touched; tryAutoUnmute adds it on the first touch.
+      let autoplayBlocked = navigator.userActivation?.hasBeenActive === false;
+      let playError = '';
       const ensureVideoPlaying = () => {
         if (current !== session || video.srcObject !== stream) return;
         video.muted = autoplayBlocked || !getPrefs()?.audio;
         refreshSound();
-        video.play().catch(() => {
+        video.play().catch((error) => {
+          playError = error.name;
           if (current === session && !video.muted) {
             autoplayBlocked = true;
             video.muted = true;
