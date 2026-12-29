@@ -187,5 +187,18 @@
   "update.reconnectingTitle": "ホストを v{version} に更新中…",
   "update.reconnectingSub": "ホストの再起動後、自動的に再接続します。",
   "update.completedToast": "ホストを v{version} に更新しました",
-  "update.failed": "ホストの更新に失敗しました。"
+  "update.failed": "ホストの更新に失敗しました。",
+  "bar.volume": "音量",
+  "bar.micLevel": "マイク音量",
+  "bar.filter": "フィルター",
+  "bar.filter.none": "なし",
+  "bar.filter.mono": "モノクロ",
+  "bar.filter.sepia": "セピア",
+  "bar.filter.warm": "暖色",
+  "bar.filter.cool": "寒色",
+  "bar.background": "背景",
+  "bar.background.none": "そのまま",
+  "bar.background.blur": "ポートレート",
+  "bar.background.green": "グリーンバック",
+  "bar.background.image": "画像"
 }

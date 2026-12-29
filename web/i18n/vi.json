@@ -187,5 +187,18 @@
   "update.reconnectingTitle": "Đang cập nhật máy chủ lên v{version}…",
   "update.reconnectingSub": "Tự kết nối lại khi máy chủ khởi động xong.",
   "update.completedToast": "Máy chủ đã lên v{version}",
-  "update.failed": "Cập nhật thất bại."
+  "update.failed": "Cập nhật thất bại.",
+  "bar.volume": "Âm lượng",
+  "bar.micLevel": "Mức mic",
+  "bar.filter": "Bộ lọc",
+  "bar.filter.none": "Không",
+  "bar.filter.mono": "Đen trắng",
+  "bar.filter.sepia": "Nâu cổ",
+  "bar.filter.warm": "Ấm",
+  "bar.filter.cool": "Lạnh",
+  "bar.background": "Phông nền",
+  "bar.background.none": "Giữ nguyên",
+  "bar.background.blur": "Chân dung",
+  "bar.background.green": "Phông xanh",
+  "bar.background.image": "Ảnh"
 }

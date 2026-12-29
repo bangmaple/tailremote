@@ -1,5 +1,7 @@
 // Sends this device's camera and microphone to a Linux host, which offers them as virtual devices.
+import { readStorage, writeStorage } from './api.js';
 import { $ } from './overlay.js';
+import { createPainter } from './camera-effects.js';
 
 const partSize = 16000;
 const width = 1280;
@@ -36,6 +38,14 @@ const recorder = `registerProcessor('recorder', class extends AudioWorkletProces
 
 export function installDevices({ getHost, getCurrent, setLabel, showToast, t }) {
   const running = { camera: null, microphone: null };
+  let micGain = Number(readStorage('localStorage', 'tailremote.micGain') ?? 1);
+  let micLevel = null;
+
+  function setMicGain(value) {
+    micGain = value;
+    if (micLevel) micLevel.value = value;
+    writeStorage('localStorage', 'tailremote.micGain', String(value));
+  }
 
   function channelFor(label, options) {
     const session = getCurrent();
@@ -54,6 +64,7 @@ export function installDevices({ getHost, getCurrent, setLabel, showToast, t }) 
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext('2d', { alpha: false });
+    const paint = createPainter((error) => showToast(`${t('toolbar.camera')}: ${error.message || error.name}`, 5000));
     let seq = 0;
     let frames = 0;
     let used = null;
@@ -82,7 +93,7 @@ export function installDevices({ getHost, getCurrent, setLabel, showToast, t }) 
       const w = video.videoWidth * scale;
       const h = video.videoHeight * scale;
       context.fillRect(0, 0, width, height);
-      context.drawImage(video, (width - w) / 2, (height - h) / 2, w, h);
+      paint(context, video, (width - w) / 2, (height - h) / 2, w, h);
       const frame = new VideoFrame(canvas, { timestamp: Math.round(performance.now() * 1000) });
       encoder.encode(frame, { keyFrame: channel !== used || frames % 60 === 0 });
       frame.close();
@@ -129,7 +140,11 @@ export function installDevices({ getHost, getCurrent, setLabel, showToast, t }) 
       encoder.encode(sound);
       sound.close();
     };
-    audio.createMediaStreamSource(stream).connect(node);
+    const gain = audio.createGain();
+    gain.gain.value = micGain;
+    micLevel = gain.gain;
+    stops.push(() => { micLevel = null; });
+    audio.createMediaStreamSource(stream).connect(gain).connect(node);
   }
 
   function refresh() {
@@ -189,5 +204,5 @@ export function installDevices({ getHost, getCurrent, setLabel, showToast, t }) 
 
   $('cameraButton').onclick = () => toggle('camera');
   $('microphoneButton').onclick = () => toggle('microphone');
-  return { refresh };
+  return { refresh, setMicGain, getMicGain: () => micGain };
 }

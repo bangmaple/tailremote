@@ -2196,3 +2196,15 @@ body.touch-mode dialog:focus-visible {
   --accent-soft: rgba(59, 130, 246, 0.14);
   --accent-ink: #1d4ed8;
 }
+
+#barSheet .barSlider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 12px;
+}
+#barSheet .barSlider span { min-width: 92px; }
+#barSheet .barSlider input { flex: 1; accent-color: var(--accent); }
+#barSheet .barLabel { margin: 8px 12px 4px; color: var(--faint); }
+#barSheet .segmented { flex-wrap: wrap; }

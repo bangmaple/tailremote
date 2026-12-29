@@ -187,5 +187,18 @@
   "update.reconnectingTitle": "正在將主機更新至 v{version}…",
   "update.reconnectingSub": "主機重新啟動完成後將自動重新連線。",
   "update.completedToast": "主機已更新至 v{version}",
-  "update.failed": "主機更新失敗。"
+  "update.failed": "主機更新失敗。",
+  "bar.volume": "音量",
+  "bar.micLevel": "麥克風音量",
+  "bar.filter": "濾鏡",
+  "bar.filter.none": "無",
+  "bar.filter.mono": "黑白",
+  "bar.filter.sepia": "懷舊",
+  "bar.filter.warm": "暖色",
+  "bar.filter.cool": "冷色",
+  "bar.background": "背景",
+  "bar.background.none": "原樣",
+  "bar.background.blur": "人像",
+  "bar.background.green": "綠幕",
+  "bar.background.image": "圖片"
 }

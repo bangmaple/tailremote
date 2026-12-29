@@ -187,5 +187,18 @@
   "update.reconnectingTitle": "正在将主机更新至 v{version}…",
   "update.reconnectingSub": "主机重启完成后将自动重连。",
   "update.completedToast": "主机已更新至 v{version}",
-  "update.failed": "主机更新失败。"
+  "update.failed": "主机更新失败。",
+  "bar.volume": "音量",
+  "bar.micLevel": "麦克风音量",
+  "bar.filter": "滤镜",
+  "bar.filter.none": "无",
+  "bar.filter.mono": "黑白",
+  "bar.filter.sepia": "怀旧",
+  "bar.filter.warm": "暖色",
+  "bar.filter.cool": "冷色",
+  "bar.background": "背景",
+  "bar.background.none": "原样",
+  "bar.background.blur": "人像",
+  "bar.background.green": "绿幕",
+  "bar.background.image": "图片"
 }

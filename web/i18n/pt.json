@@ -187,5 +187,18 @@
   "update.reconnectingTitle": "Atualizando host para v{version}…",
   "update.reconnectingSub": "Reconectando automaticamente assim que o host reiniciar.",
   "update.completedToast": "Host atualizado para v{version}",
-  "update.failed": "Falha ao atualizar o host."
+  "update.failed": "Falha ao atualizar o host.",
+  "bar.volume": "Volume",
+  "bar.micLevel": "Nível do microfone",
+  "bar.filter": "Filtro",
+  "bar.filter.none": "Nenhum",
+  "bar.filter.mono": "Preto e branco",
+  "bar.filter.sepia": "Sépia",
+  "bar.filter.warm": "Quente",
+  "bar.filter.cool": "Frio",
+  "bar.background": "Plano de fundo",
+  "bar.background.none": "Original",
+  "bar.background.blur": "Retrato",
+  "bar.background.green": "Tela verde",
+  "bar.background.image": "Imagem"
 }

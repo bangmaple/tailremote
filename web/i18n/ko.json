@@ -187,5 +187,18 @@
   "update.reconnectingTitle": "호스트를 v{version}(으)로 업데이트 중…",
   "update.reconnectingSub": "호스트가 재시작되면 자동으로 다시 연결됩니다.",
   "update.completedToast": "호스트가 v{version}(으)로 업데이트되었습니다",
-  "update.failed": "호스트 업데이트에 실패했습니다."
+  "update.failed": "호스트 업데이트에 실패했습니다.",
+  "bar.volume": "음량",
+  "bar.micLevel": "마이크 음량",
+  "bar.filter": "필터",
+  "bar.filter.none": "없음",
+  "bar.filter.mono": "흑백",
+  "bar.filter.sepia": "세피아",
+  "bar.filter.warm": "따뜻하게",
+  "bar.filter.cool": "차갑게",
+  "bar.background": "배경",
+  "bar.background.none": "원본",
+  "bar.background.blur": "인물 사진",
+  "bar.background.green": "그린 스크린",
+  "bar.background.image": "사진"
 }

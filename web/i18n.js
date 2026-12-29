@@ -1,4 +1,4 @@
-export const I18N_VERSION = 'f7eb934930fe';
+export const I18N_VERSION = 'a18cdebab628';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -106,6 +106,19 @@ const EN_DICT = {
   "bar.lock": "Lock screen",
   "bar.resetView": "Reset view",
   "bar.refresh": "Refresh picture",
+  "bar.volume": "Volume",
+  "bar.micLevel": "Mic level",
+  "bar.filter": "Filter",
+  "bar.filter.none": "None",
+  "bar.filter.mono": "Mono",
+  "bar.filter.sepia": "Sepia",
+  "bar.filter.warm": "Warm",
+  "bar.filter.cool": "Cool",
+  "bar.background": "Background",
+  "bar.background.none": "None",
+  "bar.background.blur": "Portrait",
+  "bar.background.green": "Green screen",
+  "bar.background.image": "Picture",
   "bar.tap": "Tap",
   "bar.twoTap": "Two-finger tap",
   "bar.holdDrag": "Hold, then drag",

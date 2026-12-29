@@ -192,6 +192,16 @@ function startViewer() {
     }
   }
 
+  // iOS keeps volume for its own buttons and ignores this, so no slider there.
+  const volume = Number(readStorage('localStorage', 'tailremote.volume') ?? 1);
+  video.volume = 0.5;
+  const canSetVolume = video.volume === 0.5;
+  video.volume = volume >= 0 && volume <= 1 ? volume : 1;
+  const setVolume = (value) => {
+    video.volume = value;
+    writeStorage('localStorage', 'tailremote.volume', String(value));
+  };
+
   function refreshSound() {
     if (!prefs) return;
     const active = prefs.audio && !video.muted;
@@ -702,6 +712,10 @@ function startViewer() {
   if (touchViewer) {
     bottomBar = installBottomBar({
       input,
+      setVolume,
+      canSetVolume,
+      getMicGain: devices.getMicGain,
+      setMicGain: devices.setMicGain,
       zoom,
       getHost,
       getPrefs,

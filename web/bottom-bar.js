@@ -1,3 +1,4 @@
+import { settings as effects, FILTERS, BACKGROUNDS } from './camera-effects.js';
 import { t } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -67,6 +68,10 @@ export function installBottomBar({
   zoom,
   getHost,
   getPrefs,
+  setVolume,
+  canSetVolume,
+  getMicGain,
+  setMicGain,
   getCurrent,
   closePanel,
   sendFiles,
@@ -151,12 +156,74 @@ export function installBottomBar({
     zoom.settle?.();
   }
 
+  function slider(label, max, value, onInput) {
+    const wrap = document.createElement('label');
+    wrap.className = 'barSlider';
+    const text = document.createElement('span');
+    text.textContent = label;
+    const range = document.createElement('input');
+    range.type = 'range';
+    range.min = 0;
+    range.max = max;
+    range.step = 0.05;
+    range.value = value;
+    range.oninput = () => onInput(Number(range.value));
+    wrap.append(text, range);
+    sheet.append(wrap);
+  }
+
+  function choices(label, values, current, choose) {
+    const title = document.createElement('p');
+    title.className = 'barLabel';
+    title.textContent = label;
+    const group = document.createElement('div');
+    group.className = 'segmented';
+    for (const [value, key] of values) {
+      const b = button(t(key), () => {
+        for (const other of group.children) other.setAttribute('aria-pressed', String(other === b));
+        choose(value);
+      });
+      b.textContent = t(key);
+      b.setAttribute('aria-pressed', String(value === current));
+      group.append(b);
+    }
+    sheet.append(title, group);
+  }
+
+  const picture = document.createElement('input');
+  picture.type = 'file';
+  picture.accept = 'image/*';
+  picture.hidden = true;
+  picture.onchange = async () => {
+    const [file] = picture.files;
+    picture.value = '';
+    if (file) effects.image = await createImageBitmap(file);
+  };
+  document.body.append(picture);
+
+  function fillLevels() {
+    if (canSetVolume && $('sound').getAttribute('aria-pressed') === 'true') {
+      slider(t('bar.volume'), 1, $('screen').volume, setVolume);
+    }
+    if ($('microphoneButton').getAttribute('aria-pressed') === 'true') {
+      slider(t('bar.micLevel'), 2, getMicGain(), setMicGain);
+    }
+    if ($('cameraButton').getAttribute('aria-pressed') === 'true') {
+      choices(t('bar.filter'), FILTERS.map((name) => [name, 'bar.filter.' + name]), effects.filter, (name) => { effects.filter = name; });
+      choices(t('bar.background'), BACKGROUNDS.map((name) => [name, 'bar.background.' + name]), effects.background, (name) => {
+        effects.background = name;
+        if (name === 'image') picture.click();
+      });
+    }
+  }
+
   function fillMore() {
     const platform = getHost()?.platform;
     for (const [id, key, name] of [['sound', 'toolbar.sound', 'volume-2'], ['cameraButton', 'toolbar.camera', 'camera'], ['microphoneButton', 'toolbar.microphone', 'mic']]) {
       const source = $(id);
       if (!source.hidden) row(name, t(key), () => source.click(), source.getAttribute('aria-pressed') === 'true');
     }
+    fillLevels();
     row('upload', t('bar.sendFiles'), () => files.click());
     row('clipboard-type', t('bar.typeClipboard'), typeClipboard);
     if (platform === 'windows') row('command', 'Ctrl + Alt + Del', () => input.sendSas());

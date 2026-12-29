@@ -187,5 +187,18 @@
   "update.reconnectingTitle": "Host wird auf v{version} aktualisiert…",
   "update.reconnectingSub": "Verbindung wird nach dem Neustart automatisch wiederhergestellt.",
   "update.completedToast": "Host auf v{version} aktualisiert",
-  "update.failed": "Host-Update fehlgeschlagen."
+  "update.failed": "Host-Update fehlgeschlagen.",
+  "bar.volume": "Lautstärke",
+  "bar.micLevel": "Mikrofonpegel",
+  "bar.filter": "Filter",
+  "bar.filter.none": "Keiner",
+  "bar.filter.mono": "Schwarzweiß",
+  "bar.filter.sepia": "Sepia",
+  "bar.filter.warm": "Warm",
+  "bar.filter.cool": "Kühl",
+  "bar.background": "Hintergrund",
+  "bar.background.none": "Original",
+  "bar.background.blur": "Porträt",
+  "bar.background.green": "Greenscreen",
+  "bar.background.image": "Bild"
 }
