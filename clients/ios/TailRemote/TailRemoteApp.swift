@@ -2,8 +2,23 @@ import SwiftUI
 
 @main
 struct TailRemoteApp: App {
+    @UIApplicationDelegateAdaptor(Menus.self) private var menus
+
     var body: some Scene {
         WindowGroup { Root() }
+    }
+}
+
+/// The iPad menu bar's shortcuts win over the page, so most of them go while a computer is on screen.
+final class Menus: UIResponder, UIApplicationDelegate {
+    static var inSession = false { didSet { UIMenuSystem.main.setNeedsRebuild() } }
+
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard builder.system == .main, Self.inSession else { return }
+        for menu: UIMenu.Identifier in [.application, .file, .find, .format, .view, .window, .help] {
+            builder.remove(menu: menu)
+        }
     }
 }
 
@@ -35,15 +50,43 @@ extension Color {
     }
 }
 
+/// iPad layouts apply on a wide window only; a narrow Split View gets the phone's.
+@MainActor private let isPad = UIDevice.current.userInterfaceIdiom == .pad
+
 struct ContentView: View {
     @State private var target: URL?
     @State private var problem: String?
     @State private var leaving = false
     @State private var pageHasBar = false
     @State private var tab = 0
+    @StateObject private var ai = AIWatch()
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// A computer's screen is up, not one of the host's pages.
+    private var inSession: Bool {
+        guard let target else { return false }
+        return !target.path.hasPrefix("/agents") && !target.path.hasPrefix("/settings")
+    }
 
     var body: some View {
-        if let target, target.path.hasPrefix("/agents") || target.path.hasPrefix("/settings") {
+        screen
+            .task(id: scenePhase != .background && !inSession) {
+                if scenePhase != .background && !inSession { await ai.watch() }
+            }
+            .onChange(of: target == nil && tab == 0) { ai.onDevices = $0 }
+            .onChange(of: target) { if let address = $0 { ai.opened(address) } }
+            .onChange(of: ai.tapped) { tapped in
+                guard tapped else { return }
+                ai.tapped = false
+                if !inSession {
+                    target = nil
+                    tab = 0
+                }
+            }
+    }
+
+    @ViewBuilder private var screen: some View {
+        if let target, !inSession {
             // These pages have their own header, so the way back sits above them, not on top.
             VStack(spacing: 0) {
                 HStack {
@@ -78,18 +121,30 @@ struct ContentView: View {
                     .padding(8)
                 }
             }
-            .confirmationDialog("Disconnect from this computer?", isPresented: $leaving, titleVisibility: .visible) {
+            // On iPad a dialog is a popover, and the button that opens it is inside the page: use a centred alert.
+            .confirmationDialog("Disconnect from this computer?", isPresented: Binding(get: { leaving && !isPad }, set: { leaving = $0 }),
+                                titleVisibility: .visible) {
+                Button("Disconnect", role: .destructive) { self.target = nil }
+            }
+            .alert("Disconnect from this computer?", isPresented: Binding(get: { leaving && isPad }, set: { leaving = $0 })) {
+                Button("Cancel", role: .cancel) {}
                 Button("Disconnect", role: .destructive) { self.target = nil }
             }
             .persistentSystemOverlays(.hidden)
+            // The first swipe from an edge stays with the computer on screen.
+            .defersSystemGestures(on: isPad ? .all : [])
             .onAppear {
                 pageHasBar = false
+                Menus.inSession = true
                 UIApplication.shared.isIdleTimerDisabled = true
             }
-            .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+            .onDisappear {
+                Menus.inSession = false
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
         } else {
             TabView(selection: $tab) {
-                Home(problem: $problem) { target = $0 }
+                Home(ai: ai, problem: $problem) { target = $0 }
                     .tabItem { Label("Devices", image: "monitor") }.tag(0)
                 SettingsTab { target = $0 }
                     .tabItem { Label("Settings", image: "settings") }.tag(1)
@@ -102,56 +157,116 @@ struct SettingsTab: View {
     let open: (URL) -> Void
     @AppStorage("theme") private var theme = ""
     @AppStorage("lang") private var lang = ""
+    @Environment(\.horizontalSizeClass) private var width
     @State private var computers = SavedComputers.load()
     @State private var global = GlobalPrefs.load()
+    /// The iPad sidebar's choice: "all", "app" or a computer's id.
+    @State private var item: String? = "all"
 
     private func info(_ key: String) -> String { Bundle.main.infoDictionary?[key] as? String ?? "" }
 
     var body: some View {
+        if isPad && width == .regular { split } else { stack }
+    }
+
+    private var stack: some View {
         NavigationStack {
             List {
                 ForEach(computers) { computer in
                     NavigationLink {
                         DeviceSettings(computer: computer, open: open)
                     } label: {
-                        VStack(alignment: .leading) {
-                            Text(computer.name).fontWeight(.medium)
-                            Text(computer.place).font(.subheadline).foregroundStyle(.secondary)
-                        }
+                        label(computer)
                     }
                     .listRowBackground(Color.card)
                 }
-                if computers.isEmpty {
-                    Text("Computers you connect to appear here.").foregroundStyle(.secondary).listRowBackground(Color.card)
-                }
-                PrefsSection(title: "For all computers", prefs: Binding(get: { global }, set: {
-                    global = $0
-                    GlobalPrefs.save($0)
-                }))
-                Section("App") {
-                    Picker("Language", selection: $lang) {
-                        Text("Default").tag("")
-                        Text(verbatim: "English").tag("en")
-                        Text(verbatim: "Tiếng Việt").tag("vi")
-                    }
-                    Picker("Theme", selection: $theme) {
-                        Text("Dark").tag("")
-                        Text("Light").tag("light")
-                    }
-                }
-                .listRowBackground(Color.card)
-                Section("About") {
-                    LabeledContent("Version", value: info("CFBundleShortVersionString"))
-                    LabeledContent("Build", value: info("CFBundleVersion"))
-                    LabeledContent("ID", value: info("CFBundleIdentifier"))
-                }
-                .listRowBackground(Color.card)
+                if computers.isEmpty { none }
+                forAll
+                app
             }
             .scrollContentBackground(.hidden)
             .background(Color.page)
             .navigationTitle("Settings")
             .onAppear { computers = SavedComputers.load() }
         }
+    }
+
+    private var split: some View {
+        NavigationSplitView(columnVisibility: .constant(.all)) {
+            List(selection: $item) {
+                Section {
+                    Label("For all computers", image: "monitor").tag("all")
+                    Label("App", image: "settings").tag("app")
+                }
+                Section("Devices") {
+                    ForEach(computers) { label($0).tag($0.id) }
+                    if computers.isEmpty { none }
+                }
+            }
+            .navigationTitle("Settings")
+            .navigationSplitViewColumnWidth(min: 220, ideal: 280)
+        } detail: {
+            NavigationStack {
+                if let item, let computer = SavedComputers.load().first(where: { $0.id == item }) {
+                    DeviceSettings(computer: computer, open: open).readableWidth().id(item)
+                } else {
+                    List {
+                        if item == "app" { app } else { forAll }
+                    }
+                    .scrollContentBackground(.hidden)
+                    .readableWidth()
+                    .navigationTitle(item == "app" ? Text("App") : Text("For all computers"))
+                }
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
+        .onAppear { computers = SavedComputers.load() }
+    }
+
+    private func label(_ computer: Computer) -> some View {
+        VStack(alignment: .leading) {
+            Text(computer.name).fontWeight(.medium)
+            Text(computer.place).font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+
+    private var none: some View {
+        Text("Computers you connect to appear here.").foregroundStyle(.secondary).listRowBackground(Color.card)
+    }
+
+    private var forAll: some View {
+        PrefsSection(title: "For all computers", prefs: Binding(get: { global }, set: {
+            global = $0
+            GlobalPrefs.save($0)
+        }))
+    }
+
+    @ViewBuilder private var app: some View {
+        Section("App") {
+            Picker("Language", selection: $lang) {
+                Text("Default").tag("")
+                Text(verbatim: "English").tag("en")
+                Text(verbatim: "Tiếng Việt").tag("vi")
+            }
+            Picker("Theme", selection: $theme) {
+                Text("Dark").tag("")
+                Text("Light").tag("light")
+            }
+        }
+        .listRowBackground(Color.card)
+        Section("About") {
+            LabeledContent("Version", value: info("CFBundleShortVersionString"))
+            LabeledContent("Build", value: info("CFBundleVersion"))
+            LabeledContent("ID", value: info("CFBundleIdentifier"))
+        }
+        .listRowBackground(Color.card)
+    }
+}
+
+extension View {
+    /// Settings rows stay close enough to their values to read across.
+    func readableWidth() -> some View {
+        frame(maxWidth: 680).frame(maxWidth: .infinity).background(Color.page)
     }
 }
 
@@ -161,7 +276,7 @@ struct DeviceSettings: View {
 
     var body: some View {
         List {
-            PrefsSection(title: "On this phone", prefs: Binding(get: { computer.prefs ?? [:] }, set: { prefs in
+            PrefsSection(title: isPad ? "On this iPad" : "On this phone", prefs: Binding(get: { computer.prefs ?? [:] }, set: { prefs in
                 computer.prefs = prefs
                 var list = SavedComputers.load()
                 if let index = list.firstIndex(where: { $0.id == computer.id }) {
@@ -189,7 +304,7 @@ struct PrefsSection: View {
         Section(title) {
             choice("Control", "touch", [("Mouse", "mouse"), ("Touch", "direct")])
             choice("Stream", "dataSaver", [("Maxxing", "false"), ("Data Saver", "true")])
-            choice("Vietnamese typing", "phoneIme", [("This phone's Telex/VNI", "on")])
+            choice("Vietnamese typing", "phoneIme", [(isPad ? "This iPad's Telex/VNI" : "This phone's Telex/VNI", "on")])
             choice("Optimize for", "preset", [("Games", "game"), ("Desktop work", "desktop")])
             choice("Bitrate", "bitrate", ["5", "10", "20", "30", "50"].map { (LocalizedStringKey("\($0) Mbps"), $0) })
             choice("Frame rate", "fpsCap", ["30", "60", "90", "120"].map { (LocalizedStringKey($0), $0) })
@@ -209,7 +324,9 @@ struct PrefsSection: View {
 }
 
 struct Home: View {
+    @ObservedObject var ai: AIWatch
     @Binding var problem: String?
+    @Environment(\.horizontalSizeClass) private var width
     let open: (URL) -> Void
 
     @State private var text = ""
@@ -219,54 +336,13 @@ struct Home: View {
     @State private var renaming: Computer?
     @State private var newName = ""
 
-    private var shown: [Computer] { favoritesOnly ? computers.filter(\.favorite) : computers }
+    /// A computer with a waiting AI shows also when the filter would hide it.
+    private var shown: [Computer] { favoritesOnly ? computers.filter { $0.favorite || ai.requests[$0.id] != nil } : computers }
+    private var wide: Bool { isPad && width == .regular }
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    HStack {
-                        TextField("Computer address", text: $text)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .submitLabel(.go)
-                            .onSubmit(connect)
-                        if !text.isEmpty {
-                            Button { text = "" } label: { Image("x").foregroundStyle(.secondary).frame(width: 40, height: 44) }
-                                .accessibilityLabel("Clear")
-                        }
-                        Button(action: connect) {
-                            Image("arrow-right").foregroundStyle(Color.page).frame(width: 44, height: 44)
-                                .background(Color.ink, in: RoundedRectangle(cornerRadius: 10))
-                        }
-                            .accessibilityLabel("Connect")
-                    }
-                    .buttonStyle(.borderless)
-                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 6))
-                    .listRowBackground(Color.card)
-                } footer: {
-                    if let problem { Text(problem).foregroundStyle(.red) }
-                }
-                Section {
-                    ForEach(shown) { computer in card(computer) }
-                        .listRowBackground(Color.card)
-                        .listRowSeparatorTint(Color.line)
-                    if shown.isEmpty {
-                        Text(favoritesOnly ? "No favorites yet" : "Computers you connect to appear here.")
-                            .foregroundStyle(.secondary)
-                            .listRowBackground(Color.card)
-                    }
-                } header: {
-                    Picker("Show", selection: $favoritesOnly) {
-                        Text("Recent").tag(false)
-                        Text("Favorites").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .textCase(nil)
-                    .padding(.bottom, 8)
-                }
-            }
+            Group { if wide { grid } else { list } }
             .scrollContentBackground(.hidden)
             .background(Color.page)
             .navigationTitle("TailRemote")
@@ -292,6 +368,100 @@ struct Home: View {
                     let name = newName.trimmingCharacters(in: .whitespaces)
                     if let renaming, !name.isEmpty { change(renaming) { $0.name = name } }
                 }
+            }
+        }
+    }
+
+    private var list: some View {
+        List {
+            Section {
+                addressRow
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 6))
+                    .listRowBackground(Color.card)
+            } footer: {
+                if let problem { Text(problem).foregroundStyle(.red) }
+            }
+            Section {
+                ForEach(shown) { computer in entry(computer) }
+                    .listRowBackground(Color.card)
+                    .listRowSeparatorTint(Color.line)
+                if shown.isEmpty { empty.listRowBackground(Color.card) }
+            } header: {
+                filter
+                    .textCase(nil)
+                    .padding(.bottom, 8)
+            }
+        }
+    }
+
+    /// iPad: as many columns of computers as fit.
+    private var grid: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 6) {
+                    addressRow
+                        .padding(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 6))
+                        .background(Color.card, in: RoundedRectangle(cornerRadius: 12))
+                    if let problem { Text(problem).font(.footnote).foregroundStyle(.red).padding(.horizontal, 16) }
+                }
+                .frame(maxWidth: 560)
+                filter.frame(maxWidth: 320)
+                if shown.isEmpty { empty }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {
+                    ForEach(shown) { computer in
+                        entry(computer)
+                            .padding(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 8))
+                            .background(Color.card, in: RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.line))
+                    }
+                }
+            }
+            .frame(maxWidth: 1100, alignment: .leading)
+            .padding(20)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var addressRow: some View {
+        HStack {
+            TextField("Computer address", text: $text)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.go)
+                .onSubmit(connect)
+            if !text.isEmpty {
+                Button { text = "" } label: { Image("x").foregroundStyle(.secondary).frame(width: 40, height: 44) }
+                    .accessibilityLabel("Clear")
+            }
+            Button(action: connect) {
+                Image("arrow-right").foregroundStyle(Color.page).frame(width: 44, height: 44)
+                    .background(Color.ink, in: RoundedRectangle(cornerRadius: 10))
+            }
+                .accessibilityLabel("Connect")
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private var filter: some View {
+        Picker("Show", selection: $favoritesOnly) {
+            Text("Recent").tag(false)
+            Text("Favorites").tag(true)
+        }
+        .pickerStyle(.segmented)
+    }
+
+    private var empty: some View {
+        Text(favoritesOnly ? "No favorites yet" : "Computers you connect to appear here.")
+            .foregroundStyle(.secondary)
+    }
+
+    /// A computer, with what its AI waits for under it.
+    private func entry(_ computer: Computer) -> some View {
+        VStack(spacing: 8) {
+            card(computer)
+            if let request = ai.requests[computer.id] {
+                AIRequestView(request: request) { allow in Task { await ai.answer(computer, request, allow: allow) } }
             }
         }
     }
