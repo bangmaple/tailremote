@@ -3,11 +3,15 @@
 
 #include <assert.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <pty.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -45,14 +49,14 @@ static tr_jv_t *take(tr_jb_t *jb) {
 static tr_jv_t *messages(const char *id, uint64_t before) {
     tr_jb_t jb;
     tr_jb_init(&jb, 256);
-    assert(tr_agents_write_messages(&jb, home, id, before) == 200);
+    assert(tr_agents_write_messages(&jb, home, id, before, 0) == 200);
     return take(&jb);
 }
 
 static int status_of(const char *id) {
     tr_jb_t jb;
     tr_jb_init(&jb, 256);
-    int r = tr_agents_write_messages(&jb, home, id, 0);
+    int r = tr_agents_write_messages(&jb, home, id, 0, 0);
     tr_jb_free(&jb);
     return r;
 }
@@ -82,19 +86,94 @@ static void put_live(const char *rel, pid_t pid, const char *id, const char *sta
     put(rel, json);
 }
 
-/* A stand-in "claude" that echoes what it gets, on a tmux server below the test home. */
-/* Conversation B open in a program outside the host. */
-static pid_t start_other(const char *config) {
-    char cmd[700];
-    snprintf(cmd, sizeof(cmd), "CLAUDE_CONFIG_DIR=%s sleep 20 >/dev/null 2>&1 & echo $!", config);
-    FILE *f = popen(cmd, "r");
-    pid_t pid = 0;
-    assert(f && fscanf(f, "%d", &pid) == 1 && pclose(f) == 0);
-    usleep(100000);
-    put_live(".claude/sessions/4.json", pid, B, "idle");
-    return pid;
+/* What the program in the window got so far. */
+static bool window_got(int window, const char *text) {
+    static char got[4096];
+    static size_t used;
+    if (!text) used = 0;
+    for (struct pollfd p = {.fd = window, .events = POLLIN}; poll(&p, 1, 300) > 0;) {
+        ssize_t n = read(window, got + used, sizeof(got) - 1 - used);
+        if (n <= 0) break;
+        used += (size_t)n;
+    }
+    got[used] = '\0';
+    return text && strstr(got, text);
 }
 
+/* An agent in a window of its own: messages go there and it keeps running. */
+static void test_window(const char *path) {
+    int window;
+    pid_t pid = forkpty(&window, NULL, NULL, NULL);
+    if (!pid) {
+        execl("/bin/sh", "sh", "-c", "stty raw -echo; printf ready; exec cat -v", (char *)NULL);
+        _exit(127);
+    }
+    assert(pid > 0 && window_got(window, "ready"));
+    char out[37];
+    put_live(".claude/sessions/4.json", pid, B, "busy");
+    assert(tr_agents_term_start(home, path, "claude", ".claude", B, home, out) == 409 && tr_agents_delete(home, B) == 409);
+    assert(tr_agents_term_message(home, B, "two\nlines") == 200 && window_got(window, "^[[200~two") && window_got(window, "lines^[[201~^M"));
+    assert(tr_agents_term_message(home, B, "/clear") == 400 && tr_agents_term_message(home, B, "a\x1b[201~") == 400);
+    assert(tr_agents_term_message(home, B, "a\x03") == 400 && tr_agents_term_message(home, B, "a\u0085") == 400);
+    char *big = malloc(50001);
+    memset(big, 'x', 50000);
+    big[50000] = '\0';
+    window_got(window, NULL);
+    pid_t reader = fork();
+    if (!reader) {
+        for (struct pollfd p = {.fd = window, .events = POLLIN}; poll(&p, 1, 2000) > 0;)
+            if (read(window, big, 50000) <= 0) break;
+        _exit(0);
+    }
+    assert(tr_agents_term_message(home, B, big) == 200 && kill(reader, SIGKILL) == 0 && waitpid(reader, NULL, 0) == reader);
+    free(big);
+    /* It asks something, or a state this version does not know: Enter would answer. */
+    for (int i = 0; i < 2; ++i) {
+        put_live(".claude/sessions/4.json", pid, B, i ? "new" : "waiting");
+        window_got(window, NULL);
+        assert(tr_agents_term_message(home, B, "hello") == 409 && !window_got(window, "hello"));
+    }
+    put_live(".claude/sessions/4.json", pid, B, "idle");
+    /* Line mode: a shell would get what the agent leaves. */
+    struct termios raw, lines;
+    assert(tcgetattr(window, &raw) == 0);
+    lines = raw;
+    lines.c_lflag |= ICANON;
+    assert(tcsetattr(window, TCSANOW, &lines) == 0 && tr_agents_term_message(home, B, "hello") == 500);
+    assert(tcsetattr(window, TCSANOW, &raw) == 0 && tr_agents_term_message(home, B, "hello") == 200);
+    assert(kill(pid, SIGKILL) == 0 && waitpid(pid, NULL, 0) == pid);
+    close(window);
+    /* An editor that the agent opened in its window. */
+    pid = forkpty(&window, NULL, NULL, NULL);
+    if (!pid) {
+        execl("/bin/sh", "sh", "-c", "stty raw -echo; printf ready; cat -v; :", (char *)NULL);
+        _exit(127);
+    }
+    window_got(window, NULL);
+    usleep(300000);
+    put_live(".claude/sessions/4.json", pid, B, "idle");
+    assert(pid > 0 && window_got(window, "ready") && tr_agents_term_message(home, B, "hello") == 500 && !window_got(window, "hello"));
+    /* Another program in front of the agent, such as a shell, must not get it as a command. */
+    assert(kill(pid, SIGKILL) == 0 && waitpid(pid, NULL, 0) == pid);
+    close(window);
+    pid = forkpty(&window, NULL, NULL, NULL);
+    if (!pid) {
+        execl("/bin/bash", "bash", "-c", "set -m; stty raw -echo; sleep 20 & echo $!; exec cat -v", (char *)NULL);
+        _exit(127);
+    }
+    char line[64] = "";
+    usleep(300000);
+    assert(read(window, line, sizeof(line) - 1) > 0 && atoi(line) > 1);
+    put_live(".claude/sessions/4.json", atoi(line), B, "idle");
+    window_got(window, NULL);
+    assert(tr_agents_term_message(home, B, "hello") == 500 && !window_got(window, "hello"));
+    assert(kill(atoi(line), SIGKILL) == 0 && kill(pid, SIGKILL) == 0 && waitpid(pid, NULL, 0) == pid);
+    close(window);
+    for (int i = 0; i < 100 && kill(atoi(line), 0) == 0; ++i) usleep(20000);
+    assert(!tr_agents_live(home, B, NULL) && tr_agents_term_message(home, B, "hello") == 404);
+}
+
+/* A stand-in "claude" that echoes what it gets, on a tmux server below the test home. */
 static void test_terminal(void) {
     assert(setenv("TMUX_TMPDIR", home, 1) == 0 && unsetenv("INVOCATION_ID") == 0 && unsetenv("TMUX") == 0);
     assert(mkdir(at("fake"), 0700) == 0);
@@ -102,11 +181,11 @@ static void test_terminal(void) {
     assert(chmod(at("fake/claude"), 0700) == 0);
     char path[600], id[37];
     snprintf(path, sizeof(path), "%s:/usr/bin:/bin", at("fake"));
-    assert(tr_agents_term_start(home, path, "claude", ".claude-none", NULL, false, home, id) == 400);
-    assert(tr_agents_term_start(home, path, "claude", ".claude", "x", false, home, id) == 400);
-    assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, false, "relative", id) == 400);
-    assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, false, "/tmp/#(id)", id) == 400);
-    assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, false, home, id) == 200 && tr_agents_valid_id(id));
+    assert(tr_agents_term_start(home, path, "claude", ".claude-none", NULL, home, id) == 400);
+    assert(tr_agents_term_start(home, path, "claude", ".claude", "x", home, id) == 400);
+    assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, "relative", id) == 400);
+    assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, "/tmp/#(id)", id) == 400);
+    assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, home, id) == 200 && tr_agents_valid_id(id));
     assert(tr_agents_term_exists(id));
     assert(tr_agents_term_resize(id, 120, 40) == 200 && tr_agents_term_resize(id, 1, 1) == 400);
     assert(tr_agents_term_input(id, "Ti\xe1\xba\xbfng $(id);\r") == 200);
@@ -122,28 +201,19 @@ static void test_terminal(void) {
     static char paste[40001];
     memset(paste, 'a', 40000);
     assert(tr_agents_term_input(id, paste) == 200);
-    assert(tr_agents_term_message(id, "hello\x1b") == 400);
-    assert(tr_agents_term_message(id, " !id") == 400 && tr_agents_term_message(id, "/permissions") == 400);
-    assert(tr_agents_term_message(id, "chat line") == 200);
+    assert(tr_agents_term_message(home, id, "hello\x1b") == 400);
+    assert(tr_agents_term_message(home, id, " !id") == 400 && tr_agents_term_message(home, id, "/permissions") == 400);
+    assert(tr_agents_term_message(home, id, "chat line") == 200);
     assert(tr_agents_term_input(id, "Esc to cancel\r") == 200);
     usleep(300000);
-    assert(tr_agents_term_message(id, "yes") == 409);
+    assert(tr_agents_term_message(home, id, "yes") == 409);
     assert(tr_agents_term_resize(id, 20, 40) == 200);
     assert(tr_agents_term_input(id, "\rpadpadpadpadpadEsc to cancel\r") == 200);
     usleep(300000);
-    assert(tr_agents_term_message(id, "yes") == 409);
-    /* Resume: another program has it open, so only a take-over ends that one and starts here with its profile. */
+    assert(tr_agents_term_message(home, id, "yes") == 409);
+    test_window(path);
     char again[37];
-    pid_t pid = start_other("/tmp");
-    /* An unknown profile or a missing program must leave the other one running. */
-    assert(tr_agents_term_start(home, path, "claude", ".claude", B, true, home, again) == 409 && kill(pid, 0) == 0);
-    assert(kill(pid, SIGKILL) == 0);
-    pid = start_other(at(".claude-work/"));
-    assert(tr_agents_term_start(home, "/nowhere", "claude", ".claude", B, true, home, again) == 404 && kill(pid, 0) == 0);
-    assert(tr_agents_term_start(home, path, "claude", ".claude", B, false, home, again) == 409);
-    assert(tr_agents_delete(home, B) == 409);
-    assert(tr_agents_term_start(home, path, "claude", ".claude", B, true, home, again) == 200 && !strcmp(again, B));
-    assert(kill(pid, 0) != 0 && !tr_agents_is_live(home, B));
+    assert(tr_agents_term_start(home, path, "claude", ".claude-work", B, home, again) == 200 && !strcmp(again, B));
     usleep(300000);
     tr_jb_init(&jb, 256);
     assert(tr_agents_term_screen(&jb, B) == 200);
@@ -155,9 +225,9 @@ static void test_terminal(void) {
     char other[37];
     put("fake/codex", "#!/bin/sh\nexec cat\n");
     assert(chmod(at("fake/codex"), 0700) == 0);
-    assert(tr_agents_term_start(home, path, "shell", "", NULL, false, home, other) == 400);
-    assert(tr_agents_term_start(home, path, "codex", "", NULL, false, home, other) == 200);
-    assert(tr_agents_term_message(other, "hello") == 403);
+    assert(tr_agents_term_start(home, path, "shell", "", NULL, home, other) == 400);
+    assert(tr_agents_term_start(home, path, "codex", "", NULL, home, other) == 200);
+    assert(tr_agents_term_message(home, other, "hello") == 403);
     tr_jb_init(&jb, 256);
     tr_agents_write_sessions(&jb, home);
     tr_jv_t *all = take(&jb);
@@ -238,10 +308,22 @@ int main(void) {
     put(".claude/projects/p/" B ".jsonl",
         "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"hide\"},"
         "{\"type\":\"text\",\"text\":\"one\"},{\"type\":\"text\",\"text\":\"two\"},"
-        "{\"type\":\"tool_use\",\"name\":\"Bash\"}]}}\n");
+        "{\"type\":\"tool_use\",\"name\":\"Bash\"}]}}\n"
+        "{\"type\":\"user\",\"origin\":{\"kind\":\"task-notification\"},\"message\":{\"content\":\"notice\"}}\n"
+        "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"commandMode\":\"prompt\",\"prompt\":\"typed\"}}\n"
+        "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"commandMode\":\"prompt\",\"isMeta\":true,\"prompt\":\"agent\"}}\n"
+        "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"commandMode\":\"task-notification\",\"prompt\":\"done\"}}\n");
     v = messages(B, 0);
     const tr_jv_t *m = tr_jv_at(tr_jv_get(v, "messages"), 0);
-    assert(tr_jv_len(tr_jv_get(v, "messages")) == 1 && !strcmp(field(m, "text"), "one\n\ntwo"));
+    assert(tr_jv_len(tr_jv_get(v, "messages")) == 2 && !strcmp(field(m, "text"), "one\n\ntwo"));
+    const tr_jv_t *typed = tr_jv_at(tr_jv_get(v, "messages"), 1);
+    assert(!strcmp(field(typed, "text"), "typed") && !strcmp(field(typed, "role"), "user"));
+    tr_jb_t same;
+    tr_jb_init(&same, 256);
+    assert(tr_agents_write_messages(&same, home, B, 0, (uint64_t)tr_jv_i64(tr_jv_get(v, "size"), 0)) == 200);
+    tr_jv_t *nothing = take(&same);
+    assert(!tr_jv_get(nothing, "messages") && !strcmp(field(nothing, "status"), "closed"));
+    tr_json_free(nothing);
     assert(!strcmp(tr_jv_str(tr_jv_at(tr_jv_get(m, "tools"), 0), ""), "Bash"));
     tr_json_free(v);
 

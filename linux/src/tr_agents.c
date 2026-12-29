@@ -4,7 +4,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,7 +27,7 @@ typedef struct {
 typedef struct {
     char id[ID_LEN + 1];
     pid_t pid;
-    bool busy;
+    const char *status;
 } live_t;
 
 typedef struct {
@@ -193,7 +192,9 @@ static int find_live(const char *home, live_t *out) {
                                                           tr_jv_str(tr_jv_get(v, "procStart"), ""))) {
                 snprintf(out[count].id, sizeof(out->id), "%s", id);
                 out[count].pid = (pid_t)tr_jv_i64(tr_jv_get(v, "pid"), 0);
-                out[count++].busy = !strcmp(tr_jv_str(tr_jv_get(v, "status"), ""), "busy");
+                /* "waiting" = it asks something, "idle" = its turn is over. An unknown state counts as asking, so nothing is typed. */
+                const char *status = tr_jv_str(tr_jv_get(v, "status"), "");
+                out[count++].status = !strcmp(status, "busy") ? "busy" : !strcmp(status, "idle") ? "idle" : "waiting";
             }
             tr_json_free(v);
         }
@@ -203,61 +204,17 @@ static int find_live(const char *home, live_t *out) {
     return count;
 }
 
-bool tr_agents_is_live(const char *home, const char *id) {
+pid_t tr_agents_live(const char *home, const char *id, const char **status) {
     live_t *live = malloc(sizeof(*live) * MAX_LIVE);
-    bool found = false;
-    for (int i = 0, n = live ? find_live(home, live) : 0; i < n; ++i) found |= !strcmp(live[i].id, id);
-    free(live);
-    return found;
-}
-
-/* The profile a running agent was started with, from its environment. */
-static bool find_profile(const char *home, pid_t pid, char *out, size_t cap) {
-    static const char key[] = "CLAUDE_CONFIG_DIR=";
-    char path[PATH_MAX], value[PATH_MAX], real[PATH_MAX], *line = NULL;
-    size_t room = 0;
-    snprintf(path, sizeof(path), "/proc/%d/environ", (int)pid);
-    FILE *f = fopen(path, "re");
-    if (!f) return false;
-    snprintf(value, sizeof(value), "%s/.claude", home);
-    while (getdelim(&line, &room, '\0', f) > 0) {
-        if (strncmp(line, key, sizeof(key) - 1)) continue;
-        snprintf(value, sizeof(value), "%s", line + sizeof(key) - 1);
-        break;
-    }
-    free(line);
-    fclose(f);
-    profile_t profiles[MAX_PROFILES];
-    bool found = false;
-    if (realpath(value, real))
-        for (int i = 0, n = find_profiles(home, profiles); !found && i < n; ++i) {
-            snprintf(path, sizeof(path), "%s/%s", home, profiles[i].dir);
-            found = realpath(path, value) && !strcmp(value, real);
-            if (found) snprintf(out, cap, "%s", profiles[i].dir);
-        }
-    return found;
-}
-
-bool tr_agents_end_live(const char *home, const char *id, char *profile, size_t cap) {
-    live_t *live = malloc(sizeof(*live) * MAX_LIVE);
-    bool open = live != NULL;
-    for (int round = 0; open && round < 80; ++round) {
-        open = false;
-        for (int i = 0, n = find_live(home, live); i < n; ++i) {
-            if (strcmp(live[i].id, id)) continue;
-            open = true;
-            if (round) continue;
-            /* Resuming under another profile would use another account. */
-            if (!find_profile(home, live[i].pid, profile, cap)) {
-                free(live);
-                return false;
-            }
-            kill(live[i].pid, SIGTERM);
-        }
-        if (open) usleep(100000);
+    pid_t pid = 0;
+    if (status) *status = "closed";
+    for (int i = 0, n = live ? find_live(home, live) : 0; i < n; ++i) {
+        if (strcmp(live[i].id, id)) continue;
+        pid = live[i].pid;
+        if (status) *status = live[i].status;
     }
     free(live);
-    return live && !open;
+    return pid;
 }
 
 static int open_project(const char *store, const char *project) {
@@ -390,7 +347,6 @@ static bool first_prompt(int fd, char *buf, char *out, size_t cap) {
 }
 
 void tr_agents_write_sessions(tr_jb_t *jb, const char *home) {
-    static live_t none;
     size_t count = 0;
     session_t *list = find_sessions(home, &count);
     live_t *live = malloc(sizeof(*live) * MAX_LIVE);
@@ -419,15 +375,15 @@ void tr_agents_write_sessions(tr_jb_t *jb, const char *home) {
             copy_text(title, 201, slash && slash[1] ? slash + 1 : s->project);
         }
         close(fd);
-        const live_t *running = &none;
-        for (int j = 0; j < live_count; ++j) if (!strcmp(live[j].id, s->id)) running = &live[j];
+        const char *status = "closed";
+        for (int j = 0; j < live_count; ++j) if (!strcmp(live[j].id, s->id)) status = live[j].status;
         tr_jb_obj_begin(jb);
         tr_jb_kv_str(jb, "id", s->id);
         tr_jb_kv_str(jb, "agent", "claude");
         tr_jb_kv_str(jb, "title", title);
         tr_jb_kv_str(jb, "cwd", cwd);
         tr_jb_kv_int(jb, "updated", (int64_t)s->updated);
-        tr_jb_kv_str(jb, "status", running == &none ? "closed" : running->busy ? "busy" : "idle");
+        tr_jb_kv_str(jb, "status", status);
         tr_jb_kv_bool(jb, "terminal", strstr(terminals, s->id) != NULL);
         tr_jb_obj_end(jb);
     }
@@ -459,12 +415,23 @@ static bool block_is(const tr_jv_t *block, const char *type) {
     return !strcmp(tr_jv_str(tr_jv_get(block, "type"), ""), type);
 }
 
+/* What was said. A message typed while the agent worked is saved as an attachment; other agents' messages are "isMeta". */
+static const tr_jv_t *content_of(const tr_jv_t *v) {
+    const tr_jv_t *queued = tr_jv_get(v, "attachment");
+    if (block_is(queued, "queued_command"))
+        return strcmp(tr_jv_str(tr_jv_get(queued, "commandMode"), ""), "prompt") || tr_jv_bool(tr_jv_get(queued, "isMeta"), false)
+                   ? NULL : tr_jv_get(queued, "prompt");
+    return tr_jv_get(tr_jv_get(v, "message"), "content");
+}
+
 /* A record that a reader would see: typed or answered text, or a tool call. */
 static bool is_message(const tr_jv_t *v) {
     const char *type = tr_jv_str(tr_jv_get(v, "type"), "");
-    if ((strcmp(type, "user") && strcmp(type, "assistant")) || tr_jv_bool(tr_jv_get(v, "isSidechain"), false) ||
+    if ((strcmp(type, "user") && strcmp(type, "assistant") && strcmp(type, "attachment")) || tr_jv_bool(tr_jv_get(v, "isSidechain"), false) ||
         tr_jv_bool(tr_jv_get(v, "isMeta"), false)) return false;
-    const tr_jv_t *content = tr_jv_get(tr_jv_get(v, "message"), "content");
+    /* Claude Code's own notices, such as a finished background command, are saved as the user's. */
+    if (strcmp(tr_jv_str(tr_jv_get(tr_jv_get(v, "origin"), "kind"), "human"), "human")) return false;
+    const tr_jv_t *content = content_of(v);
     if (tr_jv_is_str(content)) return tr_jv_str(content, "")[0];
     for (size_t i = 0; tr_jv_is_arr(content) && i < tr_jv_len(content); ++i) {
         const tr_jv_t *b = tr_jv_at(content, i);
@@ -481,7 +448,7 @@ static void append(char *out, size_t *used, const char *text) {
 }
 
 static void write_message(tr_jb_t *jb, const tr_jv_t *v, char *text) {
-    const tr_jv_t *content = tr_jv_get(tr_jv_get(v, "message"), "content");
+    const tr_jv_t *content = content_of(v);
     size_t used = 0, blocks = tr_jv_is_arr(content) ? tr_jv_len(content) : 0;
     if (tr_jv_is_str(content)) append(text, &used, tr_jv_str(content, ""));
     for (size_t i = 0; i < blocks; ++i) {
@@ -491,7 +458,7 @@ static void write_message(tr_jb_t *jb, const tr_jv_t *v, char *text) {
         append(text, &used, tr_jv_str(tr_jv_get(b, "text"), ""));
     }
     tr_jb_obj_begin(jb);
-    tr_jb_kv_str(jb, "role", tr_jv_str(tr_jv_get(v, "type"), ""));
+    tr_jb_kv_str(jb, "role", block_is(v, "assistant") ? "assistant" : "user");
     tr_jb_key(jb, "text");
     tr_jb_strn(jb, text, used);
     tr_jb_kv_arr_begin(jb, "tools");
@@ -504,7 +471,7 @@ static void write_message(tr_jb_t *jb, const tr_jv_t *v, char *text) {
     tr_jb_obj_end(jb);
 }
 
-int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, uint64_t before) {
+int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, uint64_t before, uint64_t seen) {
     if (!tr_agents_valid_id(id)) return 400;
     size_t count = 0;
     session_t *list = find_sessions(home, &count);
@@ -513,10 +480,21 @@ int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, uint
     for (size_t i = 0; fd < 0 && i < count; ++i) if (!strcmp(list[i].id, id)) fd = open_session(&list[i], &st);
     free(list);
     if (fd < 0) return 404;
+    uint64_t size = (uint64_t)st.st_size;
+    const char *status;
+    tr_agents_live(home, id, &status);
+    tr_jb_obj_begin(jb);
+    tr_jb_kv_uint(jb, "size", size);
+    tr_jb_kv_str(jb, "status", status);
+    if (seen && seen == size) {
+        close(fd);
+        tr_jb_obj_end(jb);
+        return 200;
+    }
     char *buf = malloc(PAGE_WINDOW), *text = malloc(MAX_TEXT);
     tr_jv_t *found[PAGE_MESSAGES];
     int n = 0;
-    uint64_t size = (uint64_t)st.st_size, limit = before && before < size ? before : size;
+    uint64_t limit = before && before < size ? before : size;
     uint64_t base = limit > PAGE_WINDOW ? limit - PAGE_WINDOW : 0;
     size_t len = buf && text ? read_at(fd, buf, (size_t)(limit - base), base) : 0, end = len;
     close(fd);
@@ -534,7 +512,6 @@ int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, uint
         else tr_json_free(v);
         end = start;
     }
-    tr_jb_obj_begin(jb);
     tr_jb_kv_arr_begin(jb, "messages");
     while (n > 0) {
         write_message(jb, found[--n], text);

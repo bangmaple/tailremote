@@ -41,7 +41,6 @@ static int change(tr_jb_t *jb, const tailhttp_req_t *req, const char *home, cons
         const char *resume = tr_jv_str(tr_jv_get(body, "id"), "");
         status = tr_agents_term_start(home, path, tr_jv_str(tr_jv_get(body, "agent"), "claude"),
                                       tr_jv_str(tr_jv_get(body, "profile"), ""), *resume ? resume : NULL,
-                                      tr_jv_bool(tr_jv_get(body, "takeOver"), false),
                                       tr_jv_str(tr_jv_get(body, "cwd"), ""), id);
         if (status == 200) {
             fprintf(stderr, "[agents] %s %s session %s\n", req->peer_ip, *resume ? "resumed" : "started", id);
@@ -66,7 +65,7 @@ static int change(tr_jb_t *jb, const tailhttp_req_t *req, const char *home, cons
             status = tr_agents_term_show(id);
             if (status == 200) fprintf(stderr, "[agents] %s showed session %s on this screen\n", req->peer_ip, id);
         } else if (slash && !strcmp(slash, "/message")) {
-            status = tr_agents_term_message(id, tr_jv_str(tr_jv_get(body, "text"), ""));
+            status = tr_agents_term_message(home, id, tr_jv_str(tr_jv_get(body, "text"), ""));
         } else if (slash && !strcmp(slash, "/terminal")) {
             int cols = (int)tr_jv_i64(tr_jv_get(body, "cols"), 0), rows = (int)tr_jv_i64(tr_jv_get(body, "rows"), 0);
             const char *input = tr_jv_str(tr_jv_get(body, "input"), "");
@@ -127,11 +126,13 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
     } else if (!strncmp(req->path, sessions, sizeof(sessions) - 1)) {
         const char *id = req->path + sizeof(sessions) - 1, *slash = strchr(id, '/');
         if (slash && !strcmp(slash, "/messages")) {
-            char name[64] = "", before[24] = "";
+            char name[64] = "", before[24] = "", seen[24] = "";
             if ((size_t)(slash - id) < sizeof(name)) memcpy(name, id, (size_t)(slash - id));
             tailhttp_query_param(req, "before", before, sizeof(before));
-            bool number = strspn(before, "0123456789") == strlen(before);
-            status = number ? tr_agents_write_messages(&jb, home, name, strtoull(before, NULL, 10)) : 400;
+            tailhttp_query_param(req, "seen", seen, sizeof(seen));
+            bool number = strspn(before, "0123456789") == strlen(before) && strspn(seen, "0123456789") == strlen(seen);
+            status = number ? tr_agents_write_messages(&jb, home, name, strtoull(before, NULL, 10), strtoull(seen, NULL, 10))
+                            : 400;
         } else if (slash && !strcmp(slash, "/terminal")) {
             char name[64] = "";
             if ((size_t)(slash - id) < sizeof(name)) memcpy(name, id, (size_t)(slash - id));
@@ -148,10 +149,11 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
                         : status == 400   ? (strstr(req->path, "/rename") ? "A title needs 1 to 200 characters on one line."
                                              : strstr(req->path, "/message") ? "A message cannot start with ! or /. Type that in the terminal."
                                                           : "Invalid request.")
-                        : status == 409 ? (strstr(req->path, "/message") ? "The agent is asking a question. Answer it in the terminal."
+                        : status == 409 ? (strstr(req->path, "/message") ? "The agent is asking a question. Answer it in its terminal."
                                                                         : strstr(req->path, "/delete") ? "This conversation is running. Stop it first."
-                                                                        : "This session is open in another program. Close it there first.")
-                        : status == 500 ? (strstr(req->path, "/delete") ? "Could not move it to the trash."
+                                                                        : "This session is open in another program.")
+                        : status == 500 ? (strstr(req->path, "/message") ? "This agent's window cannot be reached from here."
+                                           : strstr(req->path, "/delete") ? "Could not move it to the trash."
                                            : strstr(req->path, "/rename") ? "Could not save the title."
                                                                           : "Could not start the terminal.")
                                         : "Not found.",

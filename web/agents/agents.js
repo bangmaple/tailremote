@@ -1,7 +1,7 @@
 import { createVoice } from './voice.js';
 
 const NAMES = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
-const STATUS = { busy: 'Working', idle: 'Waiting', closed: 'Closed' };
+const STATUS = { busy: 'Working', idle: 'Waiting', waiting: 'Asking', closed: 'Closed' };
 
 /** "https://name[:port]" addresses of other computers, one per line. */
 export function parseHosts(text, own = '') {
@@ -121,10 +121,12 @@ function start() {
   const rows = new Map(); // key -> row in the list
   let layout = '';
   let shown = new Set(); // messages on the page
-  let updated = 0;
+  let size = 0; // of the open conversation's file when it was last read
+  let watching = 0;
   let opened = false;
   let minimized = false;
   let tabs = JSON.parse(localStorage.getItem('tr.agentTabs') || '[]');
+  let sent = null; // the last message, until the agent has read it
   let started = null; // A new conversation is not in the list until the agent saves it.
   let term = null;
   let attached = '';
@@ -310,9 +312,17 @@ function start() {
     $('chatHeader').hidden = !current;
     $('more').hidden = !found;
     // Only Claude's messages can be read, so the others have just the terminal.
-    $('terminal').hidden = !found || (Boolean(attached) && found.agent !== 'claude');
+    // A running one that is open in another window goes on there; its messages show here and go to that window.
+    const elsewhere = Boolean(found) && !found.terminal && found.status !== 'closed';
+    $('terminal').hidden = !found || elsewhere || (Boolean(attached) && found.agent !== 'claude');
     $('terminal').textContent = attached ? 'Chat' : found?.terminal ? 'Terminal' : 'Resume';
-    $('composer').hidden = !found?.terminal || found.agent !== 'claude' || Boolean(attached);
+    $('composer').hidden = !(found?.terminal || elsewhere) || found.agent !== 'claude' || Boolean(attached);
+    $('chatStatus').textContent = found ? STATUS[found.status] || '' : '';
+    $('chatStatus').className = found?.status || '';
+    $('mic').hidden = elsewhere;
+    const hint = found?.status !== 'waiting' ? (elsewhere ? 'Goes to the open window on the computer, together with anything already typed there.' : '') : elsewhere ? 'The agent is asking a question. Answer it on the computer.'
+      : 'The agent is asking a question. Open Terminal to answer it.';
+    if ($('askHint').textContent !== hint) $('askHint').textContent = hint;
   }
 
   /** Every computer has its own loop: one that is off takes 15 s to fail and must not hold up the others. */
@@ -337,7 +347,6 @@ function start() {
       if (!host) loaded = true;
       draw();
       if (!opened && hostOf(location.hash.slice(1)) === host) open();
-      else if (hostOf(current) === host) await follow().catch(() => {});
     }
     setTimeout(() => { if (turns.get(host) === turn) refresh(host); }, 3000);
   }
@@ -363,18 +372,36 @@ function start() {
 
   /** Adds what the agent wrote since the last look. */
   async function follow() {
-    const found = session();
-    if (!found || attached || found.agent !== 'claude' || !shown.size && !$('chatState').textContent.startsWith('No messages')) return;
-    if (found.status === 'closed' && found.updated === updated) return;
     const mine = generation;
-    const page = await api(current, 'messages?before=0');
+    const page = await api(current, `messages?before=0&seen=${size}`);
     if (mine !== generation || attached) return;
-    updated = found.updated;
+    const found = session();
+    if (found && Object.hasOwn(STATUS, page.status) && found.status !== page.status) {
+      found.status = page.status;
+      drawList();
+      drawTitle();
+    }
+    if (!page.messages) return;
+    // An older host has no such field and sends all messages each time, so it is asked less often.
+    size = Number(page.size) || 0;
     const scroll = $('scroll');
     const atEnd = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
     $('messages').append(...fresh(page.messages));
     if ($('messages').childElementCount) $('chatState').hidden = true;
     if (atEnd) scroll.scrollTop = scroll.scrollHeight;
+    if (sent && page.messages.some(({ role, text, time }) => role === 'user' && text.trim() === sent.text && Date.parse(time) >= sent.after)) {
+      sent = null;
+      $('sendState').textContent = '';
+    }
+  }
+
+  /** Follows the open conversation: twice a second while its agent runs. */
+  async function watch() {
+    clearTimeout(watching);
+    const mine = generation;
+    if (!current || attached || (session()?.agent || 'claude') !== 'claude') return;
+    if (!document.hidden && !minimized) await follow().catch(() => {});
+    if (mine === generation && !attached) watching = setTimeout(watch, !size || (session()?.status || 'closed') === 'closed' ? 3000 : 500);
   }
 
   async function loadMessages(first) {
@@ -415,12 +442,16 @@ function start() {
     generation++;
     before = 0;
     shown = new Set();
-    updated = session()?.updated || 0;
+    size = 0;
+    sent = null;
+    $('sendState').textContent = '';
     $('messages').replaceChildren();
     $('older').hidden = true;
     $('chatState').hidden = false;
     $('chatState').textContent = current ? 'Loading' : 'Choose a conversation';
+    const mine = generation;
     if (current && await loadMessages(true)) $('scroll').scrollTop = $('scroll').scrollHeight;
+    if (mine === generation) watch();
   }
 
   function open() {
@@ -558,26 +589,17 @@ function start() {
     if (attached) { showChat(); return; }
     const found = session();
     const key = keyOf(found);
-    const resume = async (takeOver) => {
+    const resume = async () => {
       // The folder of a saved conversation belongs to every profile; the first one can resume it.
       const profile = catalog.get(found.host || '')?.profiles[0]?.dir;
-      await request('/api/agents/sessions', { profile, id: found.id, cwd: found.cwd, takeOver }, found.host);
+      await request('/api/agents/sessions', { profile, id: found.id, cwd: found.cwd }, found.host);
       const latest = lookup(key);
       if (latest) latest.terminal = true;
       if (current === key) attach(key);
     };
     if (found.terminal) { attach(key); return; }
-    if (found.status !== 'closed') {
-      ask({
-        title: 'Continue here?',
-        text: `This conversation is open in another terminal on the computer. That one closes and the conversation goes on here.${
-          found.status === 'busy' ? ' The agent is working now, and its current step is cut off.' : ''}`,
-        action: 'Resume', run: () => resume(true),
-      });
-      return;
-    }
     $('terminal').disabled = true;
-    await resume(false).catch((error) => ask({ title: 'Could not resume', text: error.message, action: 'OK', run: () => {} }));
+    await resume().catch((error) => ask({ title: 'Could not resume', text: error.message, action: 'OK', run: () => {} }));
     $('terminal').disabled = false;
   };
   function chooseAgent() {
@@ -626,11 +648,17 @@ function start() {
     button.disabled = true;
     $('sendState').textContent = '';
     try {
-      await api(id, 'message', { text: $('message').value });
+      const text = $('message').value;
+      const busy = session()?.status === 'busy';
+      // The computers' clocks differ a little.
+      const mine = { text: text.trim(), after: Date.now() - 60000 };
+      sent = mine;
+      await api(id, 'message', { text });
       $('message').value = '';
-      // The agent saves the message a moment after it gets it.
-      setTimeout(() => { if (current === id) follow().catch(() => {}); }, 1500);
+      // It is cleared when the message already came back.
+      if (busy && sent === mine) $('sendState').textContent = 'Sent. The agent reads it at its next step.';
     } catch (error) {
+      sent = null;
       $('sendState').textContent = error.message;
     } finally {
       button.disabled = false;
