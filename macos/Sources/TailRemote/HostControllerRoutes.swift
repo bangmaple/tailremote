@@ -50,6 +50,9 @@ extension HostController {
         try requireNative(req)
         guard !req.direct else { throw PlatformError("Tailnet access required.", status: 403) }
         if req.method == "POST" {
+            guard !devices.isLimited(address: deviceAddress(clientIP: req.clientIP, direct: false, local: req.local)) else {
+                throw PlatformError("This device has limits, so it cannot change them.", status: 403)
+            }
             let body = try JSONObject.decode(req.body)
             guard let address = body["address"] as? String, let off = body["off"] as? [String] else {
                 throw PlatformError("Invalid device request.", status: 400)
@@ -372,6 +375,7 @@ extension HostController {
             }
             guard !req.direct || mode == .off else { throw PlatformError("Tailnet access required.", status: 403) }
             if let id = try ai.setMode(mode) { media.endAI(sessionID: id) }
+            if let id = ai.sessionID, !ai.isAllowed(id: id) { media.hidePicture(sessionID: id) }
         } else {
             switch body["do"] as? String {
             case "allow", "deny":

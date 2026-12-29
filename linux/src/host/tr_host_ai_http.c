@@ -113,6 +113,8 @@ static void handle_agent(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_
     } else if (step) {
         tr_ai_state_t state = tr_ai_step(text, has_x ? &x : NULL, has_y ? &y : NULL);
         send_field(conn, "state", tr_ai_state_name(state));
+    } else if (tr_ai_waiting(session)) {
+        tailhttp_send_error(conn, 403, "A person has not allowed this session yet.", NULL, false);
     } else {
         char id[33];
         if (tr_ai_ask(text, id, sizeof(id))) send_field(conn, "id", id);

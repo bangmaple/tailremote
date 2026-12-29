@@ -64,10 +64,17 @@ final class AIControl: @unchecked Sendable {
         }
         do { try SettingsStore.update(at: settingsURL) { $0["aiControl"] = mode.rawValue } }
         catch { if mode != .off { throw error } }
-        lock.withLock {
-            if _mode != mode { paused = false }
-            _mode = mode
+        let release = lock.withLock { () -> (@Sendable () -> Void)? in
+            defer { _mode = mode }
+            guard _mode != mode else { return nil }
+            paused = false
+            // Nobody has allowed a session that started while the mode was On.
+            guard mode == .ask, session != nil else { return nil }
+            session!.allowed = false
+            session!.stepUntil = 0
+            return session!.release
         }
+        release?()
         return ended
     }
 
@@ -138,6 +145,8 @@ final class AIControl: @unchecked Sendable {
             guard let before = session, before.id == id else { throw Self.notFound }
             let state = stateLocked()
             guard state == "active" else { return (state, nil, false) }
+            // No input while a person is asked: the AI could press Allow itself in a viewer on this screen.
+            if let question, answerLocked(question) == "pending" { return ("waiting", nil, false) }
             let now = clock()
             // Long typing renews its step often: one line in the log is enough.
             let renewed = x == nil && y == nil && now < before.stepUntil && before.text == text
@@ -170,13 +179,18 @@ final class AIControl: @unchecked Sendable {
     func ask(id: String, text: String) throws -> String {
         let (askID, asking) = try lock.withLock { () -> (String, Session) in
             guard let current = session, current.id == id else { throw Self.notFound }
+            guard current.allowed else {
+                throw PlatformError("A person has not allowed this session yet.", status: 403)
+            }
             if let question, answerLocked(question) == "pending" {
                 throw PlatformError("A question is already open.", status: 409)
             }
             let askID = UUID().uuidString
             question = Ask(id: askID, text: text, at: clock())
+            session!.stepUntil = 0
             return (askID, current)
         }
+        asking.release?()
         record("ask", asking, text)
         return askID
     }

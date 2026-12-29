@@ -338,9 +338,22 @@ bool tr_ai_step_open(void) {
     return open;
 }
 
+static bool ask_open_locked(void) {
+    return ai.ask_id[0] && ai.ask_answer == ASK_PENDING;
+}
+
+static void expire_ask_locked(void) {
+    if (!ask_open_locked() || now_ms() - ai.ask_ms < TR_AI_ASK_MS) return;
+    ai.ask_answer = ASK_DENY;
+    log_locked("deny", ai.ask_text);
+}
+
 tr_ai_state_t tr_ai_step(const char *text, const double *x, const double *y) {
     pthread_mutex_lock(&mu);
     tr_ai_state_t state = state_locked();
+    expire_ask_locked();
+    /* No input while a person is asked: the AI could press Allow itself in a viewer on this screen. */
+    if (state == TR_AI_ACTIVE && ask_open_locked()) state = TR_AI_WAITING;
     if (state == TR_AI_ACTIVE && start_step_thread_locked()) {
         /* Long typing renews its step often: one line in the log is enough. */
         bool renewed = !x && !y && now_ms() < ai.step_until_ms && !strcmp(ai.text, text);
@@ -358,18 +371,12 @@ tr_ai_state_t tr_ai_step(const char *text, const double *x, const double *y) {
     return state;
 }
 
-static void expire_ask_locked(void) {
-    if (!ai.ask_id[0] || ai.ask_answer != ASK_PENDING || now_ms() - ai.ask_ms < TR_AI_ASK_MS) return;
-    ai.ask_answer = ASK_DENY;
-    log_locked("deny", ai.ask_text);
-}
-
 bool tr_ai_ask(const char *text, char *id, size_t cap) {
     uint8_t raw[16];
     if (getrandom(raw, sizeof(raw), 0) != (ssize_t)sizeof(raw)) return false;
     pthread_mutex_lock(&mu);
     expire_ask_locked();
-    bool ok = ai.session && (!ai.ask_id[0] || ai.ask_answer != ASK_PENDING);
+    bool ok = ai.session && ai.allowed && !ask_open_locked();
     if (ok) {
         for (size_t i = 0; i < sizeof(raw); ++i) snprintf(ai.ask_id + 2 * i, 3, "%02x", raw[i]);
         snprintf(ai.ask_text, sizeof(ai.ask_text), "%s", text);
@@ -379,6 +386,7 @@ bool tr_ai_ask(const char *text, char *id, size_t cap) {
         log_locked("ask", text);
     }
     pthread_mutex_unlock(&mu);
+    if (ok) tr_ai_release();
     return ok;
 }
 
@@ -436,9 +444,14 @@ bool tr_ai_set_mode(tr_ai_mode_t mode) {
     bool saved = tr_settings_save_ai_mode(tr_ai_mode_name(mode));
     if (saved) {
         pthread_mutex_lock(&mu);
-        if (ai.mode != mode) ai.paused = false;
+        bool changed = ai.mode != mode;
+        if (changed) ai.paused = false;
+        /* Nobody has allowed a session that started while the mode was On. */
+        bool ask = changed && mode == TR_AI_ASK;
+        if (ask) ai.allowed = false;
         ai.mode = mode;
         pthread_mutex_unlock(&mu);
+        if (ask) tr_ai_release();
     }
     return saved;
 }

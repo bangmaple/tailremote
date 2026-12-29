@@ -382,6 +382,9 @@ final class MediaEngine {
         session.capture.requestKeyframe()
     }
 
+    /// The AI has to be allowed again before it sees more.
+    func hidePicture(sessionID: String) { sessions[sessionID]?.capture.setHeld(true) }
+
     func isAISession(_ sessionID: String) -> Bool { sessions[sessionID]?.isAI == true }
 
     func enableAudio(sessionID: String, sdp: String) async throws -> String? {

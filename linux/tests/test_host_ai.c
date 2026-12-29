@@ -81,7 +81,12 @@ static void test_session(const char *settings, const char *dir) {
     tr_ai_end("s1");
     tr_ai_start("s1", "bot", "100.64.0.1", in);
     assert(tr_ai_state() == TR_AI_PAUSED && tr_ai_pause(false));
-    assert(tr_ai_set_mode(TR_AI_ASK));
+    /* Tightening On to Ask first: a person has to allow the running session. */
+    assert(tr_ai_step("go", NULL, NULL) == TR_AI_ACTIVE);
+    assert(tr_ai_set_mode(TR_AI_ASK) && tr_ai_waiting("s1") && !tr_ai_input_begin("s1"));
+    char early[33];
+    assert(!tr_ai_ask("Sure?", early, sizeof(early)));
+    assert(tr_ai_decide("s1", true) == 1);
 
     /* A step that runs out releases what is held, without any further message. */
     assert(tr_ai_step("go", NULL, NULL) == TR_AI_ACTIVE);
@@ -94,7 +99,12 @@ static void test_session(const char *settings, const char *dir) {
     for (int i = 0; i < 700 && releases < 3; ++i) usleep(10000);
     assert(releases == 3);
 
+    /* While a question is open nothing can be pressed, so the AI cannot answer it on this screen. */
     char id[33], other[33];
+    assert(tr_ai_step("go", NULL, NULL) == TR_AI_ACTIVE);
+    assert(tr_ai_ask("Click?", id, sizeof(id)) && !tr_ai_input_begin("s1"));
+    assert(tr_ai_step("go", NULL, NULL) == TR_AI_WAITING && tr_ai_state() == TR_AI_ACTIVE);
+    assert(tr_ai_decide(id, true) == 1 && tr_ai_step("go", NULL, NULL) == TR_AI_ACTIVE);
     assert(tr_ai_ask("Sure?", id, sizeof(id)) && !tr_ai_ask("Again?", other, sizeof(other)));
     assert(!strcmp(tr_ai_answer(id), "pending") && !tr_ai_answer("nope"));
     tr_ai_advance_clock(120000);

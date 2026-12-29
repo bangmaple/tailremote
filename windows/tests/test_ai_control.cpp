@@ -86,8 +86,11 @@ static void testStates() {
     CHECK(*ai.step("s", "again", {}, {}) == "paused");
     ai.setMode("on");
     CHECK(*ai.step("s", "again", {}, {}) == "paused");
-    ai.setMode("ask");
-    CHECK(*ai.step("s", "again", {}, {}) == "active");
+    CHECK(ai.pause(false) && *ai.step("s", "again", {}, {}) == "active");
+    ai.setMode("ask"); // nobody has allowed this session yet
+    CHECK(!ai.allowsInput("s") && ai.holdsVideo("s") && *ai.step("s", "again", {}, {}) == "waiting");
+    CHECK(ai.ask("s", "Sure?", "q0") == 403);
+    CHECK(ai.allow("s", true) && *ai.step("s", "again", {}, {}) == "active");
 
     ai.stop();
     CHECK(ai.mode() == "off" && ai.sessionId().empty() && !ai.pause(true));
@@ -110,7 +113,10 @@ static void testQuestions() {
     ai.setMode("on");
     CHECK(ai.ask("s", "?", "q1") == 404);
     ai.start("s", "Claude", "a");
+    CHECK(*ai.step("s", "go", {}, {}) == "active" && ai.allowsInput("s"));
     CHECK(ai.ask("s", "Delete?", "q1") == 200);
+    // While a question is open nothing can be pressed, so the AI cannot answer it on this screen.
+    CHECK(!ai.allowsInput("s") && *ai.step("s", "go", {}, {}) == "waiting");
     CHECK(ai.ask("s", "Again?", "q2") == 409);
     CHECK(ai.answer("q1") == "pending" && ai.askSession("q1") == "s" && ai.answer("zz").empty());
     CHECK(has(view(ai), "\"text\":\"Delete?\""));

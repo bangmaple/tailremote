@@ -1,4 +1,5 @@
 #include "tr_host_internal.h"
+#include "tr_host_permissions.h"
 #include "tr_agents.h"
 
 #include <limits.h>
@@ -90,6 +91,13 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
     }
     const char *home = getenv("HOME");
     bool post = !strcmp(req->method, "POST");
+    char caller[64], device[64];
+    tr_host_get_caller_ip(host, req, false, caller, sizeof(caller));
+    tr_host_device_address(host, false, caller, device, sizeof(device));
+    if (post && (tr_devices_off(device) & TR_OFF_INPUT)) {
+        send_problem(conn, 403, "Keyboard and mouse are turned off for this device.", headers);
+        return;
+    }
     if ((!post && strcmp(req->method, "GET")) || !home || !home[0]) {
         send_problem(conn, 404, "Endpoint not implemented", headers);
         return;

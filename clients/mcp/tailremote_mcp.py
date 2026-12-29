@@ -62,7 +62,9 @@ HOST = {"host": "string"}
 ID = {"host": "string", "id": "string"}
 # name: (description, parameters, required, function, result holds text of another session)
 TOOLS = {
-    "list_hosts": ("Configured TailRemote hosts.", {}, [], lambda a: hosts(), False),
+    "list_hosts": ("Configured TailRemote hosts.", {}, [],
+                   # A Direct Network token is a password.
+                   lambda a: {name: url.split("?")[0] for name, url in hosts().items()}, False),
     "list_agents": ("Agents installed on a host and their profiles.", HOST, ["host"],
                     lambda a: call(a["host"], "/api/agents"), False),
     "list_sessions": ("Saved and running agent sessions on a host.", HOST, ["host"],

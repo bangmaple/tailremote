@@ -84,7 +84,14 @@ std::string AiControl::mode() const {
 bool AiControl::setMode(std::string_view mode) {
     if (!validMode(mode)) return false;
     std::lock_guard lock(mutex_);
-    if (mode_ != mode) paused_ = false;
+    if (mode_ != mode) {
+        paused_ = false;
+        // Nobody has allowed a session that started while the mode was On.
+        if (mode == "ask" && run_) {
+            run_->allowed = false;
+            run_->stepUntil = 0;
+        }
+    }
     mode_ = mode;
     if (mode_ == "off") endLocked();
     return true;
@@ -195,8 +202,11 @@ std::optional<std::string> AiControl::step(const std::string& id, const std::str
                                            std::optional<double> x, std::optional<double> y) {
     std::lock_guard lock(mutex_);
     if (!run_ || run_->id != id) return std::nullopt;
+    expireAskLocked();
     std::string state = stateLocked();
     if (state != "active") return state;
+    // No input while a person is asked: the AI could press Allow itself in a viewer on this screen.
+    if (ask_ && ask_->answer == "pending") return "waiting";
     // Long typing renews its step often: one line in the log is enough.
     const bool renewed = !x && !y && clock_() < run_->stepUntil && run_->text == text;
     run_->text = text;
@@ -218,7 +228,9 @@ int AiControl::ask(const std::string& id, const std::string& text, const std::st
     std::lock_guard lock(mutex_);
     expireAskLocked();
     if (!run_ || run_->id != id) return 404;
+    if (!run_->allowed) return 403;
     if (ask_ && ask_->answer == "pending") return 409;
+    run_->stepUntil = 0;
     ask_ = Question{askId, id, text, "pending", clock_()};
     logLocked("ask", text);
     return 200;

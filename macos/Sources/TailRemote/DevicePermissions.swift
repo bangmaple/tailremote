@@ -37,6 +37,11 @@ final class DevicePermissions: @unchecked Sendable {
         return lock.withLock { devices.first { $0.address == address }?.off.contains(name) != true }
     }
 
+    func isLimited(address: String?) -> Bool {
+        guard let address else { return false }
+        return lock.withLock { devices.first { $0.address == address }?.off.isEmpty == false }
+    }
+
     func seen(address: String, name: String, at time: Int = Int(Date().timeIntervalSince1970)) {
         lock.withLock {
             let off = devices.first { $0.address == address }?.off ?? []

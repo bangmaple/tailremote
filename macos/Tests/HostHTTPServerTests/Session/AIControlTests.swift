@@ -117,7 +117,11 @@ final class AIControlTests: XCTestCase {
     func testQuestionsAllowOneAtATimeAndTimeOutAsDeny() throws {
         let ai = try control(.on)
         _ = try ai.begin(id: "a", clientID: "ai-1", name: "A", address: "x")
+        XCTAssertEqual(try ai.step(id: "a", text: "go", x: nil, y: nil), "active")
         let first = try ai.ask(id: "a", text: "delete?")
+        // While a question is open nothing can be pressed, so the AI cannot answer it on this screen.
+        XCTAssertFalse(ai.acceptsInput(id: "a"))
+        XCTAssertEqual(try ai.step(id: "a", text: "go", x: nil, y: nil), "waiting")
         XCTAssertEqual(status { try ai.ask(id: "a", text: "again?") as Any }, 409)
         XCTAssertEqual(try ai.answer(askID: first) { $0 == "a" }, "pending")
         XCTAssertEqual(status { try ai.answer(askID: first) { _ in false } as Any }, 404)
@@ -129,6 +133,18 @@ final class AIControlTests: XCTestCase {
         clock.advance(120)
         XCTAssertEqual(try ai.answer(askID: second) { _ in true }, "deny")
         XCTAssertEqual(status { try ai.decide(id: second, allow: true) as Any }, 404)
+    }
+
+    func testTighteningToAskNeedsAPersonsAllow() throws {
+        let ai = try control(.on)
+        _ = try ai.begin(id: "a", clientID: "ai-1", name: "A", address: "x")
+        XCTAssertEqual(try ai.step(id: "a", text: "go", x: nil, y: nil), "active")
+        _ = try ai.setMode(.ask)
+        XCTAssertFalse(ai.isAllowed(id: "a") || ai.acceptsInput(id: "a"))
+        XCTAssertEqual(try ai.step(id: "a", text: "go", x: nil, y: nil), "waiting")
+        XCTAssertEqual(status { try ai.ask(id: "a", text: "sure?") as Any }, 403)
+        _ = try ai.decide(id: "a", allow: true)
+        XCTAssertEqual(try ai.step(id: "a", text: "go", x: nil, y: nil), "active")
     }
 
     func testLogIsPrivateOrderedAndRotated() throws {
@@ -409,6 +425,8 @@ final class DevicePermissionTests: XCTestCase {
         XCTAssertEqual(wrong.status, 400)
         let changed = await call("POST", "/api/devices", change)
         XCTAssertEqual(changed.status, 200)
+        let lifted = await call("POST", "/api/devices", #"{"address":"100.64.0.1","off":[]}"#)
+        XCTAssertEqual(lifted.status, 403, "a device cannot lift its own limits")
 
         let read = await call("GET", "/api/clipboard")
         XCTAssertEqual(read.status, 403)

@@ -42,6 +42,13 @@ void tr_host_handle_devices(tr_host_t *host, tailhttp_conn_t *conn, const tailht
         return;
     }
     if (!strcmp(req->method, "POST")) {
+        char caller[64], own[64];
+        tr_host_get_caller_ip(host, req, false, caller, sizeof(caller));
+        tr_host_device_address(host, false, caller, own, sizeof(own));
+        if (tr_devices_off(own) && !tr_host_is_local_request(host, req, false)) {
+            tailhttp_send_error(conn, 403, "This device has limits, so it cannot change them.", NULL, false);
+            return;
+        }
         tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
         const char *address = tr_jv_str(tr_jv_get(body, "address"), "");
         const tr_jv_t *list = tr_jv_get(body, "off");

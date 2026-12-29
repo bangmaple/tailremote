@@ -30,6 +30,7 @@ int main() {
     CHECK(d.setOff("100.64.0.1", {"input", "input", "bogus", "files"}));
     CHECK(d.blocked("100.64.0.1", "input") && d.blocked("100.64.0.1", "files"));
     CHECK(!d.blocked("100.64.0.1", "sound") && !d.blocked("direct", "input"));
+    CHECK(d.limited("100.64.0.1") && !d.limited("direct") && !d.limited(""));
     CHECK(dump(d).find("\"address\":\"direct\"") < dump(d).find("\"address\":\"100.64.0.1\""));
     CHECK(dump(d).find("\"off\":[\"input\",\"files\"]") != std::string::npos);
     d.see("100.64.0.1", "laptop", 30); // a new connection keeps the switches

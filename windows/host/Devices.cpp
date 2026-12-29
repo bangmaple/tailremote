@@ -50,6 +50,11 @@ bool Devices::blocked(const std::string& address, std::string_view permission) c
     return std::find(unknownOff_.begin(), unknownOff_.end(), permission) != unknownOff_.end();
 }
 
+bool Devices::limited(const std::string& address) const {
+    std::lock_guard lock(mutex_);
+    return std::any_of(devices_.begin(), devices_.end(), [&](const Device& d) { return d.address == address && !d.off.empty(); });
+}
+
 void Devices::load(JsonVal array, bool damaged) {
     std::lock_guard lock(mutex_);
     devices_.clear();

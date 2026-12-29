@@ -192,8 +192,10 @@ void registerAiRoutes(http::Server& srv, bool isDirect, HostState& state) {
         if (!ownsAiSession(state, session, ownerOf(r))) return replyError(res, "Session closed", 404);
         if (!askId(id)) return replyError(res, "Could not create the question", 500);
         const int status = state.ai.ask(session, text, id);
+        if (status == 403) return replyError(res, "A person has not allowed this session yet.", 403);
         if (status == 409) return replyError(res, "A question is already open.", 409);
         if (status != 200) return replyError(res, "Session closed", 404);
+        syncSessions(state); // lets go of what the AI holds
         auto out = MutJsonDoc::object();
         out.root().set("id", id);
         reply(res, out);

@@ -162,12 +162,12 @@ final class AIWatch: NSObject, ObservableObject, UNUserNotificationCenterDelegat
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         let session = root["session"] as? [String: Any]
         let name = plain(session?["name"], 64) ?? "AI"
+        if session?["state"] as? String == "waiting", let id = session?["id"] as? String, !id.isEmpty, id.count <= 128 {
+            return AIRequest(id: id, name: name, question: nil)
+        }
         if let ask = root["ask"] as? [String: Any], let id = ask["id"] as? String, !id.isEmpty, id.count <= 128,
            let text = plain(ask["text"], 300) {
             return AIRequest(id: id, name: name, question: text)
-        }
-        if session?["state"] as? String == "waiting", let id = session?["id"] as? String, !id.isEmpty, id.count <= 128 {
-            return AIRequest(id: id, name: name, question: nil)
         }
         return nil
     }

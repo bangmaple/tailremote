@@ -41,7 +41,7 @@ All need the header `X-TailRemote: 1`, else 403 `Native client only.`
 `x` and `y` are 0..1 or null. With `?log=1` it also has `"log":[{"time":unix seconds,"name","address","event","text"}]`, the newest 200, oldest first.
 
 `POST /api/ai` (person), one of:
-- `{"mode":"off"|"ask"|"on"}`. Direct Network callers may only set `off`; else 403 `Tailnet access required.` Setting `off` ends the AI session.
+- `{"mode":"off"|"ask"|"on"}`. Direct Network callers may only set `off`; else 403 `Tailnet access required.` Setting `off` ends the AI session. Changing `on` to `ask` puts a running session back to `waiting`.
 - `{"do":"allow"|"deny","id":"<session id or ask id>"}`. `deny` on a waiting session ends it.
 - `{"do":"pause"|"resume"}`
 - `{"do":"stop"}`: ends the AI session and sets mode `off`, so the AI cannot come back by itself.
@@ -50,7 +50,7 @@ It answers with the same object as GET. Unknown or finished id: 404.
 
 `POST /api/ai/step` (AI) `{"session","text" (1..200 characters),"x"?,"y"?}` returns `{"state"}`. When the state is `active`, the host logs the
 text and accepts this session's input for the next 5 s. Otherwise nothing is logged and no input is accepted: the AI side tries again.
-`POST /api/ai/ask` (AI) `{"session","text" (1..300)}` returns `{"id"}`. One open question at a time; a second one is 409.
+`POST /api/ai/ask` (AI) `{"session","text" (1..300)}` returns `{"id"}`. One open question at a time; a second one is 409. A session that nobody has allowed gets 403. While a question is open, a step answers `waiting` and no input passes.
 `GET /api/ai/ask?id=` (AI) returns `{"answer":"pending"|"allow"|"deny"}`. After 120 s without an answer it is `deny`.
 
 `stepSeconds` is the age of the last step in whole seconds, 0 if there was none.
@@ -69,7 +69,7 @@ The native panel shows the mode, the running AI session and a Stop button. A sys
 ## 2. Permissions per device
 
 `GET /api/devices` returns `{"devices":[{"address","name","seen" (unix seconds),"off":[...]}]}`: devices that have connected, newest first, at most 64.
-`POST /api/devices` `{"address","off":[...]}` returns the same object. Names in `off`: `sound input microphone camera clipboard files`.
+`POST /api/devices` `{"address","off":[...]}` returns the same object. A device that has anything off gets 403, so it cannot lift its own limits. Names in `off`: `sound input microphone camera clipboard files`.
 Header as above. Direct Network callers get 403 `Tailnet access required.` All Direct Network viewers are one device with address `direct`.
 What a device may not do is the union of the host's own switches (Linux) and its `off` list. A change works at once on open sessions.
 A host lists only what it can enforce in `"can":[...]` beside `devices`.

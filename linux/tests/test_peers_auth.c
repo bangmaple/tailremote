@@ -269,6 +269,27 @@ static void test_ai_and_devices_routes(tr_host_t *host, uint16_t main_port, uint
     tr_devices_load(); /* saved */
     assert(tr_devices_off("127.0.0.1") == (TR_OFF_INPUT | TR_OFF_FILES));
     assert(LOCAL("POST", "/api/devices", "{\"address\":\"127.0.0.1\",\"off\":[]}") == 200);
+    /* A device with limits can neither lift them nor type into an agent's terminal. */
+    tr_devices_seen("100.64.0.9", "phone");
+    const char *lift = "{\"address\":\"100.64.0.9\",\"off\":[]}";
+    bool agents = atomic_exchange(&host->server_agents, true);
+    for (int limited = 0; limited < 2; ++limited) {
+        if (limited) assert(LOCAL("POST", "/api/devices", "{\"address\":\"100.64.0.9\",\"off\":[\"input\"]}") == 200);
+        const char *paths[] = {"/api/devices", "/api/agents/sessions"};
+        const int open_status[] = {200, 400};
+        for (int i = 0; i < 2; ++i) {
+            char req[1024];
+            snprintf(req, sizeof(req),
+                     "POST %s HTTP/1.1\r\nHost: linux.ts.net:7443\r\nOrigin: https://linux.ts.net:7443\r\nX-TailRemote: 1\r\n"
+                     "X-Forwarded-For: 100.64.0.9\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n"
+                     "Connection: close\r\n\r\n%s", paths[i], strlen(lift), lift);
+            http_reply_t got = send_http(main_port, req);
+            assert(got.status == (limited ? 403 : open_status[i]));
+            assert(!limited || strstr(got.body, "his device"));
+        }
+    }
+    assert(tr_devices_off("100.64.0.9") == TR_OFF_INPUT);
+    atomic_store(&host->server_agents, agents);
 #undef LOCAL
 #undef DIRECT
 }

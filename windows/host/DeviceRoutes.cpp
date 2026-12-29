@@ -56,6 +56,8 @@ void registerDeviceRoutes(http::Server& srv, bool isDirect, HostState& state) {
     srv.Post("/api/devices", [&state, isDirect](const Req& r, Res& res) {
         if (!nativeClient(r, res)) return;
         if (isDirect) return replyError(res, "Tailnet access required.", 403);
+        if (state.devices.limited(deviceKey(state, false, peerIP(r))))
+            return replyError(res, "This device has limits, so it cannot change them.", 403);
         auto doc = parseBody(r.body);
         if (!doc || !doc.root().isObject() || !doc.root()["address"].isString() || !doc.root()["off"].isArray())
             return replyError(res, "Expected an address and a list", 400);
