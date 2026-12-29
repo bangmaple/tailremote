@@ -178,6 +178,51 @@ int tr_agents_term_input(const char *id, const char *text) {
     return 200;
 }
 
+/* Claude Code ends every question and permission prompt with "Esc to cancel". A narrow screen wraps it, so
+ * the match ignores blanks. Only the last lines count: the conversation above may quote the phrase. */
+static int asking(const char *id) {
+    char t[48];
+    if (!target(id, t)) return 400;
+    char *argv[] = {TMUX, "capture-pane", "-p", "-t", t, NULL};
+    char *screen = malloc(SCREEN_MAX);
+    if (!screen) return 500;
+    if (!run(argv, screen, SCREEN_MAX)) {
+        free(screen);
+        return 404;
+    }
+    size_t end = strlen(screen), start = 0;
+    while (end && strchr(" \n", screen[end - 1])) --end;
+    for (size_t i = end, lines = 0; i && !start; --i)
+        if (screen[i - 1] == '\n' && ++lines == 12) start = i;
+    size_t used = 0;
+    for (size_t i = start; i < end; ++i)
+        if (screen[i] != ' ' && screen[i] != '\n') screen[used++] = screen[i];
+    screen[used] = '\0';
+    int status = strcasestr(screen, "esctocancel") ? 409 : 200;
+    free(screen);
+    return status;
+}
+
+int tr_agents_term_message(const char *id, const char *text) {
+    size_t len = text ? strlen(text) : 0;
+    /* An escape byte could end the paste early and type keys. */
+    if (!len || len > INPUT_MAX - 16 || strchr(text, '\x1b')) return 400;
+    /* "!" runs a shell command without a permission prompt and "/" a Claude Code command. */
+    char first = text[strspn(text, " \t\r\n")];
+    if (first == '!' || first == '/') return 400;
+    int status = asking(id);
+    if (status != 200) return status;
+    char *paste = malloc(len + 16);
+    if (!paste) return 500;
+    snprintf(paste, len + 16, "\x1b[200~%s\x1b[201~", text);
+    status = tr_agents_term_input(id, paste);
+    free(paste);
+    if (status != 200) return status;
+    usleep(200000);
+    status = asking(id);
+    return status == 200 ? tr_agents_term_input(id, "\r") : status;
+}
+
 int tr_agents_term_resize(const char *id, int cols, int rows) {
     char t[48], x[16], y[16];
     if (!target(id, t) || cols < 20 || cols > 400 || rows < 5 || rows > 200) return 400;

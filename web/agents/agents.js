@@ -174,6 +174,7 @@ function start() {
     $('terminal').hidden = !found;
     $('terminal').textContent = attached ? 'Chat' : found?.terminal ? 'Terminal' : 'Resume';
     $('stop').hidden = !found?.terminal;
+    $('composer').hidden = !found?.terminal || Boolean(attached);
   }
 
   async function loadList() {
@@ -287,6 +288,23 @@ function start() {
     if (!id) return;
     started = { id, title: 'New conversation', cwd, terminal: true, agent: 'claude', status: 'idle' };
     location.hash = id;
+  };
+  $('composer').onsubmit = async (event) => {
+    event.preventDefault();
+    const id = current;
+    const button = $('composer').querySelector('button');
+    button.disabled = true;
+    $('sendState').textContent = '';
+    try {
+      await request(route(id, 'message'), { text: $('message').value });
+      $('message').value = '';
+      // The agent saves the message a moment after it gets it.
+      setTimeout(() => { if (current === id && !attached) open(); }, 1500);
+    } catch (error) {
+      $('sendState').textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
   };
   $('keys').onclick = (event) => {
     const key = event.target.dataset.key;

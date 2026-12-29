@@ -14,7 +14,7 @@ static void send_value(tailhttp_conn_t *conn, tr_jb_t *jb) {
     free(json);
 }
 
-/* POST sessions = start or resume; sessions/<id>/terminal = keys and size; sessions/<id>/stop. */
+/* POST sessions = start or resume; then sessions/<id>/terminal (keys and size), /message or /stop. */
 static int change(tr_jb_t *jb, const tailhttp_req_t *req, const char *home, const char *path) {
     static const char sessions[] = "/api/agents/sessions";
     if (strncmp(req->path, sessions, sizeof(sessions) - 1)) return 404;
@@ -39,6 +39,8 @@ static int change(tr_jb_t *jb, const tailhttp_req_t *req, const char *home, cons
         if (slash && !strcmp(slash, "/stop")) {
             status = tr_agents_term_stop(id);
             if (status == 200) fprintf(stderr, "[agents] %s stopped session %s\n", req->peer_ip, id);
+        } else if (slash && !strcmp(slash, "/message")) {
+            status = tr_agents_term_message(id, tr_jv_str(tr_jv_get(body, "text"), ""));
         } else if (slash && !strcmp(slash, "/terminal")) {
             int cols = (int)tr_jv_i64(tr_jv_get(body, "cols"), 0), rows = (int)tr_jv_i64(tr_jv_get(body, "rows"), 0);
             const char *input = tr_jv_str(tr_jv_get(body, "input"), "");
@@ -107,8 +109,10 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
     }
     tr_jb_free(&jb);
     tailhttp_send_error(conn, status,
-                        status == 400   ? "Invalid request."
-                        : status == 409 ? "This session is open in another program. Close it there first."
+                        status == 400   ? (strstr(req->path, "/message") ? "A message cannot start with ! or /. Type that in the terminal."
+                                                          : "Invalid request.")
+                        : status == 409 ? (strstr(req->path, "/message") ? "The agent is asking a question. Answer it in the terminal."
+                                                                        : "This session is open in another program. Close it there first.")
                         : status == 500 ? "Could not start the terminal."
                                         : "Not found.",
                         NULL, false);

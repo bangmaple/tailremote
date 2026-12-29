@@ -97,6 +97,16 @@ static void test_terminal(void) {
     static char paste[40001];
     memset(paste, 'a', 40000);
     assert(tr_agents_term_input(id, paste) == 200);
+    assert(tr_agents_term_message(id, "hello\x1b") == 400);
+    assert(tr_agents_term_message(id, " !id") == 400 && tr_agents_term_message(id, "/permissions") == 400);
+    assert(tr_agents_term_message(id, "chat line") == 200);
+    assert(tr_agents_term_input(id, "Esc to cancel\r") == 200);
+    usleep(300000);
+    assert(tr_agents_term_message(id, "yes") == 409);
+    assert(tr_agents_term_resize(id, 20, 40) == 200);
+    assert(tr_agents_term_input(id, "\rpadpadpadpadpadEsc to cancel\r") == 200);
+    usleep(300000);
+    assert(tr_agents_term_message(id, "yes") == 409);
     assert(tr_agents_term_stop(id) == 200 && !tr_agents_term_exists(id) && tr_agents_term_stop(id) == 404);
 }
 

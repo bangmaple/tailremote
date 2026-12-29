@@ -30,5 +30,7 @@ void tr_agents_term_list(char *out, size_t cap);
 int tr_agents_term_screen(tr_jb_t *jb, const char *id);
 /* `text` is what a terminal would send: keys, pastes and control bytes. */
 int tr_agents_term_input(const char *id, const char *text);
+/* A chat message, then Enter. 409 while the agent asks something: Enter would answer it. */
+int tr_agents_term_message(const char *id, const char *text);
 int tr_agents_term_resize(const char *id, int cols, int rows);
 int tr_agents_term_stop(const char *id);

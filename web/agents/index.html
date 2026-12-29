@@ -43,6 +43,11 @@
         <p id="chatState" role="status">Choose a conversation</p>
         <div id="messages"></div>
       </div>
+      <form id="composer" hidden>
+        <textarea id="message" rows="2" placeholder="Message the agent" aria-label="Message the agent" required></textarea>
+        <button class="textButton">Send</button>
+        <p id="sendState" role="status"></p>
+      </form>
       <section id="term" aria-label="Terminal" hidden>
         <p id="termState" role="status"></p>
         <div id="screen"></div>
