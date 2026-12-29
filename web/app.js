@@ -103,7 +103,9 @@ function startViewer() {
     syncCursorBaked();
     displaySwitcher?.refresh();
   };
-  const getPrefs = () => prefs;
+  let minimized = false;
+  // 1 Mbps also holds for a reconnect while minimized.
+  const getPrefs = () => (minimized && prefs ? { ...prefs, bitrate: 1 } : prefs);
   let swapCtrlCmd = readStorage('localStorage', 'tailremote.swapCtrlCmd') !== '0';
   const getSwapCtrlCmd = () => swapCtrlCmd;
   const setSwapCtrlCmd = (enabled) => {
@@ -127,6 +129,28 @@ function startViewer() {
       maxBitrateMbps: Number(p?.bitrate) || (dataSaver ? 3 : null),
     };
   }
+
+  // The phone apps keep a minimized session alive: no sound, no keys held, and as little traffic as the host allows.
+  const hush = () => { if (minimized && !$('screen').muted) $('screen').muted = true; };
+  $('screen').addEventListener('volumechange', hush);
+  window.addEventListener('tailremote-minimized', ({ detail }) => {
+    minimized = detail;
+    const cur = getCurrent();
+    input?.releaseAll?.();
+    hush();
+    if (!minimized) {
+      cur?.applyAudio?.();
+      // The app made the page inert, which took the focus away.
+      if ($('agentsLayer')?.hidden !== false) restoreStageFocus();
+    }
+    if (!cur?.id || !prefs) return;
+    const mode = streamMode(getPrefs());
+    api('/api/sessions/' + encodeURIComponent(cur.id) + '/stream', 'POST', {
+      fps: minimized ? 30 : mode.fps,
+      updateBitrate: true,
+      maxBitrateMbps: mode.maxBitrateMbps,
+    }).then(() => { if (!minimized) cur.sendRaw?.('request-keyframe'); }).catch(() => {});
+  });
 
   function applyViewerFps() {
     const cur = getCurrent();

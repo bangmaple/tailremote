@@ -4,6 +4,7 @@ import WebKit
 struct Viewer: UIViewRepresentable {
     let address: URL
     var defaults = ""
+    var minimized = false
     let failed: (String) -> Void
     /// Messages from the page's bottom bar: "bar" when it appears, "disconnect" when tapped.
     let said: (String) -> Void
@@ -47,7 +48,13 @@ struct Viewer: UIViewRepresentable {
         return web
     }
 
-    func updateUIView(_ web: WKWebView, context: Context) {}
+    func updateUIView(_ web: WKWebView, context: Context) {
+        guard context.coordinator.minimized != minimized else { return }
+        context.coordinator.minimized = minimized
+        context.coordinator.tell(web)
+        // Keys follow the page on screen.
+        if minimized { web.endEditing(true); web.resignFirstResponder() } else { web.becomeFirstResponder() }
+    }
 
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
         web.configuration.userContentController.removeAllScriptMessageHandlers()
@@ -60,6 +67,12 @@ struct Viewer: UIViewRepresentable {
         private let failed: (String) -> Void
         private let said: (String) -> Void
         private var saved: [ObjectIdentifier: URL] = [:]
+        var minimized = false
+
+        /// accessibilityHidden does not reach the content of a web view, so the page itself becomes inert.
+        func tell(_ web: WKWebView) {
+            web.evaluateJavaScript("document.body.inert = \(minimized); window.dispatchEvent(new CustomEvent('tailremote-minimized', { detail: \(minimized) })); null")
+        }
 
         init(address: URL, failed: @escaping (String) -> Void, said: @escaping (String) -> Void) {
             self.address = address
@@ -69,7 +82,7 @@ struct Viewer: UIViewRepresentable {
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                    replyHandler: @escaping (Any?, String?) -> Void) {
-            guard message.frameInfo.isMainFrame, Address.sameOrigin(address, message.webView?.url) else {
+            guard !minimized, message.frameInfo.isMainFrame, Address.sameOrigin(address, message.webView?.url) else {
                 return replyHandler(nil, "Not allowed.")
             }
             if message.name == "app" {
@@ -115,7 +128,7 @@ struct Viewer: UIViewRepresentable {
         // A call from the app counts as a tap and unlocks the player.
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             // Without this a hardware keyboard and a gamepad reach the page only after the first tap.
-            webView.becomeFirstResponder()
+            if minimized { tell(webView) } else { webView.becomeFirstResponder() }
             webView.evaluateJavaScript("document.getElementById('screen')?.play().catch(() => {}); null")
         }
 
@@ -124,7 +137,7 @@ struct Viewer: UIViewRepresentable {
         func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                      initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
                      decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-            decisionHandler(frame.isMainFrame && Address.sameOrigin(address, webView.url) ? .grant : .deny)
+            decisionHandler(!minimized && frame.isMainFrame && Address.sameOrigin(address, webView.url) ? .grant : .deny)
         }
 
         func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,

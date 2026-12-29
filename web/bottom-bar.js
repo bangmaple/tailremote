@@ -306,28 +306,34 @@ export function installBottomBar({
     }
   }
 
-  /** A layer over the picture, so the session stays connected behind it. */
+  /** A layer over the picture, so the session stays connected behind it. Closing only hides it, with its open conversations. */
   function openAgents() {
-    const layer = document.createElement('iframe');
-    layer.id = 'agentsLayer';
-    layer.src = '/agents/';
-    layer.allow = 'microphone';
-    layer.title = t('bar.agents');
     // Host audio would be heard by the layer's voice mode and sent to the agent as speech.
     const video = $('screen');
     const wasMuted = video.muted;
     const hush = () => { if (!video.muted) video.muted = true; };
     video.addEventListener('volumechange', hush);
     hush();
+    let layer = $('agentsLayer');
+    if (layer) {
+      layer.hidden = false;
+      layer.contentWindow.postMessage('agents-open', location.origin);
+    } else {
+      layer = document.createElement('iframe');
+      layer.id = 'agentsLayer';
+      layer.src = '/agents/';
+      layer.allow = 'microphone';
+      layer.title = t('bar.agents');
+      document.body.append(layer);
+    }
     const onMessage = (event) => {
       if (event.source !== layer.contentWindow || event.origin !== location.origin || event.data !== 'agents-close') return;
       window.removeEventListener('message', onMessage);
-      layer.remove();
+      layer.hidden = true;
       video.removeEventListener('volumechange', hush);
       video.muted = wasMuted;
     };
     window.addEventListener('message', onMessage);
-    document.body.append(layer);
     layer.focus();
   }
 

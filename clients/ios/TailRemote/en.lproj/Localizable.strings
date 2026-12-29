@@ -1,5 +1,4 @@
 "Disconnect" = "Disconnect";
-"Disconnect from this computer?" = "Disconnect from this computer?";
 "Done" = "Done";
 "Devices" = "Devices";
 "Settings" = "Settings";
@@ -64,3 +63,7 @@
 "%@ asks:" = "%@ asks:";
 "On this iPad" = "On this iPad";
 "This iPad's Telex/VNI" = "This iPad's Telex/VNI";
+"Leave this computer?" = "Leave this computer?";
+"Minimize" = "Minimize";
+"Connected" = "Connected";
+"Open" = "Open";

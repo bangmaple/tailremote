@@ -5,7 +5,7 @@
     <string name="connect">Kết nối</string>
     <string name="load_failed">Không tới được máy tính: %1$s</string>
     <string name="downloading">Đang tải %1$s</string>
-    <string name="leave">Ngắt kết nối khỏi máy này?</string>
+    <string name="leave">Rời khỏi máy này?</string>
     <string name="recent">Gần đây</string>
     <string name="favorite">yêu thích</string>
     <string name="favorites">Yêu thích</string>
@@ -56,4 +56,8 @@
     <string name="allow">Cho phép</string>
     <string name="deny">Từ chối</string>
     <string name="answer_failed">Chưa trả lời được. Hãy thử lại.</string>
+    <string name="minimize">Thu nhỏ</string>
+    <string name="disconnect">Ngắt kết nối</string>
+    <string name="connected">Đang kết nối</string>
+    <string name="open">Mở</string>
 </resources>

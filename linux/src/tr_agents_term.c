@@ -98,10 +98,11 @@ static bool new_id(char out[37]) {
 }
 
 int tr_agents_term_start(const char *home, const char *path, const char *agent, const char *profile, const char *id,
-                         const char *cwd, char *out) {
+                         bool take_over, const char *cwd, char *out) {
     bool claude_code = !strcmp(agent, "claude"), codex = !strcmp(agent, "codex");
     if (!claude_code && !codex && strcmp(agent, "antigravity")) return 400;
     if ((claude_code && !tr_agents_has_profile(home, profile)) || (id && !tr_agents_valid_id(id))) return 400;
+    char used[NAME_MAX + 1];
     /* tmux expands "#(command)" in a start folder and splits its arguments at a final ";". */
     size_t len = cwd ? strlen(cwd) : 0;
     struct stat st;
@@ -111,13 +112,17 @@ int tr_agents_term_start(const char *home, const char *path, const char *agent, 
         snprintf(out, 37, "%s", id);
         if (tr_agents_term_exists(id)) return 200;
         /* Two programs writing one conversation would damage it. */
-        if (tr_agents_is_live(home, id)) return 409;
         if (!claude_code) return 404;
     } else if (!new_id(out)) {
         return 500;
     }
     char claude[PATH_MAX], config[PATH_MAX + 32];
     if (!tr_agents_find_program(claude_code ? "claude" : codex ? "codex" : "agy", path, claude, sizeof(claude))) return 404;
+    if (id) {
+        snprintf(used, sizeof(used), "%s", profile);
+        if (take_over ? !tr_agents_end_live(home, id, used, sizeof(used)) : tr_agents_is_live(home, id)) return 409;
+        profile = used;
+    }
     /* Claude Code treats a set CLAUDE_CONFIG_DIR differently, also when it names the default folder. */
     bool standard = !claude_code || !strcmp(profile, ".claude");
     snprintf(config, sizeof(config), "CLAUDE_CONFIG_DIR=%s/%s", home, profile);
@@ -266,4 +271,17 @@ int tr_agents_term_stop(const char *id) {
     if (!target(id, t)) return 400;
     char *argv[] = {TMUX, "kill-session", "-t", t, NULL};
     return run(argv, NULL, 0) ? 200 : 404;
+}
+
+int tr_agents_delete(const char *home, const char *id) {
+    char file[PATH_MAX];
+    if (!tr_agents_valid_id(id)) return 400;
+    if (tr_agents_term_exists(id) || tr_agents_is_live(home, id)) return 409;
+    if (!tr_agents_file(home, id, file, sizeof(file))) return 404;
+    char *argv[] = {"gio", "trash", "--", file, NULL};
+    if (!run(argv, NULL, 0)) return 500;
+    /* The folder with the same name holds its helpers' conversations and long tool results. */
+    struct stat st;
+    file[strlen(file) - strlen(".jsonl")] = '\0';
+    return lstat(file, &st) || run(argv, NULL, 0) ? 200 : 500;
 }

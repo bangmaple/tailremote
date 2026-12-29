@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,7 @@
 #define MAX_LIVE 256
 #define MAX_SESSIONS 500
 #define TITLE_WINDOW (1u << 20)
+#define PROMPT_WINDOW (256u << 10)
 #define PAGE_WINDOW (4u << 20)
 #define PAGE_MESSAGES 50
 #define MAX_TEXT (16u << 10)
@@ -25,6 +27,7 @@ typedef struct {
 
 typedef struct {
     char id[ID_LEN + 1];
+    pid_t pid;
     bool busy;
 } live_t;
 
@@ -189,6 +192,7 @@ static int find_live(const char *home, live_t *out) {
             if (tr_agents_valid_id(id) && process_matches(tr_jv_i64(tr_jv_get(v, "pid"), 0),
                                                           tr_jv_str(tr_jv_get(v, "procStart"), ""))) {
                 snprintf(out[count].id, sizeof(out->id), "%s", id);
+                out[count].pid = (pid_t)tr_jv_i64(tr_jv_get(v, "pid"), 0);
                 out[count++].busy = !strcmp(tr_jv_str(tr_jv_get(v, "status"), ""), "busy");
             }
             tr_json_free(v);
@@ -205,6 +209,55 @@ bool tr_agents_is_live(const char *home, const char *id) {
     for (int i = 0, n = live ? find_live(home, live) : 0; i < n; ++i) found |= !strcmp(live[i].id, id);
     free(live);
     return found;
+}
+
+/* The profile a running agent was started with, from its environment. */
+static bool find_profile(const char *home, pid_t pid, char *out, size_t cap) {
+    static const char key[] = "CLAUDE_CONFIG_DIR=";
+    char path[PATH_MAX], value[PATH_MAX], real[PATH_MAX], *line = NULL;
+    size_t room = 0;
+    snprintf(path, sizeof(path), "/proc/%d/environ", (int)pid);
+    FILE *f = fopen(path, "re");
+    if (!f) return false;
+    snprintf(value, sizeof(value), "%s/.claude", home);
+    while (getdelim(&line, &room, '\0', f) > 0) {
+        if (strncmp(line, key, sizeof(key) - 1)) continue;
+        snprintf(value, sizeof(value), "%s", line + sizeof(key) - 1);
+        break;
+    }
+    free(line);
+    fclose(f);
+    profile_t profiles[MAX_PROFILES];
+    bool found = false;
+    if (realpath(value, real))
+        for (int i = 0, n = find_profiles(home, profiles); !found && i < n; ++i) {
+            snprintf(path, sizeof(path), "%s/%s", home, profiles[i].dir);
+            found = realpath(path, value) && !strcmp(value, real);
+            if (found) snprintf(out, cap, "%s", profiles[i].dir);
+        }
+    return found;
+}
+
+bool tr_agents_end_live(const char *home, const char *id, char *profile, size_t cap) {
+    live_t *live = malloc(sizeof(*live) * MAX_LIVE);
+    bool open = live != NULL;
+    for (int round = 0; open && round < 80; ++round) {
+        open = false;
+        for (int i = 0, n = find_live(home, live); i < n; ++i) {
+            if (strcmp(live[i].id, id)) continue;
+            open = true;
+            if (round) continue;
+            /* Resuming under another profile would use another account. */
+            if (!find_profile(home, live[i].pid, profile, cap)) {
+                free(live);
+                return false;
+            }
+            kill(live[i].pid, SIGTERM);
+        }
+        if (open) usleep(100000);
+    }
+    free(live);
+    return live && !open;
 }
 
 static int open_project(const char *store, const char *project) {
@@ -307,6 +360,35 @@ static bool last_value(const char *buf, size_t len, const char *type, const char
     return false;
 }
 
+static bool is_message(const tr_jv_t *v);
+static bool block_is(const tr_jv_t *b, const char *type);
+
+/* The first line a person typed, for a conversation without a title. */
+static bool first_prompt(int fd, char *buf, char *out, size_t cap) {
+    size_t len = read_at(fd, buf, PROMPT_WINDOW, 0);
+    for (char *line = buf, *end; (end = memchr(line, '\n', len - (size_t)(line - buf))); line = end + 1) {
+        if (!memmem(line, (size_t)(end - line), "\"user\"", 6)) continue;
+        tr_jv_t *v = tr_json_parse(line, (size_t)(end - line));
+        const char *text = "";
+        if (is_message(v) && !strcmp(tr_jv_str(tr_jv_get(v, "type"), ""), "user")) {
+            const tr_jv_t *content = tr_jv_get(tr_jv_get(v, "message"), "content");
+            text = tr_jv_str(content, "");
+            for (size_t i = 0; tr_jv_is_arr(content) && !text[0] && i < tr_jv_len(content); ++i)
+                if (block_is(tr_jv_at(content, i), "text")) text = tr_jv_str(tr_jv_get(tr_jv_at(content, i), "text"), "");
+        }
+        text += strspn(text, " \t\r\n");
+        /* Claude Code saves its own notes, such as a typed command, as a tag. */
+        bool found = text[0] && text[0] != '<';
+        if (found) {
+            copy_text(out, cap, text);
+            out[strcspn(out, "\r\n")] = '\0';
+        }
+        tr_json_free(v);
+        if (found) return true;
+    }
+    return false;
+}
+
 void tr_agents_write_sessions(tr_jb_t *jb, const char *home) {
     static live_t none;
     size_t count = 0;
@@ -325,18 +407,18 @@ void tr_agents_write_sessions(tr_jb_t *jb, const char *home) {
         if (fd < 0) continue;
         uint64_t size = (uint64_t)st.st_size;
         size_t len = read_at(fd, buf, TITLE_WINDOW, size > TITLE_WINDOW ? size - TITLE_WINDOW : 0);
-        char title[256], cwd[PATH_MAX] = "";
+        char title[801], cwd[PATH_MAX] = "";
         /* One long last line, such as a pasted image, can fill the small window. */
         if (!last_value(buf, len, NULL, "cwd", cwd, sizeof(cwd)) && size > TITLE_WINDOW) {
             len = read_at(fd, buf, PAGE_WINDOW, size > PAGE_WINDOW ? size - PAGE_WINDOW : 0);
             last_value(buf, len, NULL, "cwd", cwd, sizeof(cwd));
         }
-        close(fd);
         if (!last_value(buf, len, "custom-title", "customTitle", title, sizeof(title)) &&
-            !last_value(buf, len, "ai-title", "aiTitle", title, sizeof(title))) {
+            !last_value(buf, len, "ai-title", "aiTitle", title, sizeof(title)) && !first_prompt(fd, buf, title, 201)) {
             const char *slash = strrchr(cwd, '/');
             copy_text(title, 201, slash && slash[1] ? slash + 1 : s->project);
         }
+        close(fd);
         const live_t *running = &none;
         for (int j = 0; j < live_count; ++j) if (!strcmp(live[j].id, s->id)) running = &live[j];
         tr_jb_obj_begin(jb);
@@ -464,4 +546,54 @@ int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, uint
     free(buf);
     free(text);
     return 200;
+}
+
+bool tr_agents_file(const char *home, const char *id, char *out, size_t cap) {
+    if (!tr_agents_valid_id(id)) return false;
+    size_t count = 0;
+    session_t *list = find_sessions(home, &count);
+    bool found = false;
+    for (size_t i = 0; !found && i < count; ++i)
+        if (!strcmp(list[i].id, id))
+            found = snprintf(out, cap, "%s/%s/%s.jsonl", list[i].store, list[i].project, id) < (int)cap;
+    free(list);
+    return found;
+}
+
+int tr_agents_rename(const char *home, const char *id, const char *title) {
+    title += strspn(title, " ");
+    size_t len = strlen(title), letters = 0;
+    for (size_t i = 0; i < len; ++i) {
+        if ((unsigned char)title[i] < ' ' || title[i] == 0x7f) return 400;
+        letters += ((unsigned char)title[i] & 0xc0) != 0x80;
+    }
+    if (!tr_agents_valid_id(id) || !letters || letters > 200 || len > 800) return 400;
+    char file[PATH_MAX];
+    if (!tr_agents_file(home, id, file, sizeof(file))) return 404;
+    int fd = open(file, O_RDWR | O_APPEND | O_NOFOLLOW | O_CLOEXEC);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st)) {
+        if (fd >= 0) close(fd);
+        return 404;
+    }
+    /* The record Claude Code itself writes for /rename. The newest one counts. */
+    char last = '\n';
+    if (st.st_size && pread(fd, &last, 1, st.st_size - 1) != 1) last = '\n';
+    tr_jb_t jb;
+    tr_jb_init(&jb, 512);
+    tr_jb_obj_begin(&jb);
+    tr_jb_kv_str(&jb, "type", "custom-title");
+    tr_jb_kv_str(&jb, "customTitle", title);
+    tr_jb_kv_str(&jb, "sessionId", id);
+    tr_jb_obj_end(&jb);
+    char *json = tr_jb_take(&jb, &len), line[2048];
+    int n = json ? snprintf(line, sizeof(line), "%s%s\n", last == '\n' ? "" : "\n", json) : -1;
+    free(json);
+    /* One write, so a running agent cannot get a line in between. */
+    bool ok = n > 0 && n < (int)sizeof(line) && write(fd, line, (size_t)n) == n;
+    /* Naming a conversation is no activity: it keeps its place in the list. */
+    struct timespec times[2] = {st.st_atim, st.st_mtim};
+    if (ok) futimens(fd, times);
+    close(fd);
+    return ok ? 200 : 500;
 }

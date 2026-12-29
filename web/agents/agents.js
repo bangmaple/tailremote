@@ -26,25 +26,40 @@ export function cleanReply(agents, sessions, host = '') {
   return {
     agents: installed.map(({ id }) => id),
     profiles: installed.find(({ id }) => id === 'claude')?.profiles || [],
-    sessions: sessions.filter(({ id, agent }) => UUID.test(id) && Object.hasOwn(NAMES, agent))
+    sessions: sessions.filter(({ id, agent, title, cwd }) => UUID.test(id) && Object.hasOwn(NAMES, agent) && typeof title === 'string' && typeof cwd === 'string')
       .map((item) => ({ ...item, host })),
   };
 }
 
-/** Filters the sessions and groups them by folder, keeping the order of the host (newest first). */
-export function groupSessions(sessions, { agent = '', status = '', text = '' } = {}) {
+/** Filters the sessions and groups them: running ones first, then by day (the list is newest first). */
+export function groupSessions(sessions, { status = '', text = '' } = {}, now = Date.now()) {
   const wanted = text.trim().toLowerCase();
-  const groups = new Map();
+  const today = new Date(now).setHours(0, 0, 0, 0) / 1000;
+  const groups = { Running: [], Today: [], Yesterday: [], 'Last 7 days': [], Older: [] };
   for (const session of sessions) {
-    if (agent && session.agent !== agent) continue;
     if (status && (status === 'live') !== (session.status !== 'closed')) continue;
     if (wanted && !`${session.title}\n${session.cwd}`.toLowerCase().includes(wanted)) continue;
-    const label = session.host ? `${new URL(session.host).hostname} · ${session.cwd}` : session.cwd;
-    if (!groups.has(label)) groups.set(label, []);
-    groups.get(label).push(session);
+    const { updated } = session;
+    groups[session.status !== 'closed' ? 'Running' : updated >= today ? 'Today' : updated >= today - 86400 ? 'Yesterday'
+      : updated >= today - 6 * 86400 ? 'Last 7 days' : 'Older'].push(session);
   }
-  return [...groups].map(([cwd, items]) => ({ cwd, sessions: items }));
+  // Working agents write all the time; by date they would keep changing places under the finger.
+  groups.Running.sort((x, y) => x.title.localeCompare(y.title) || x.id.localeCompare(y.id));
+  return Object.entries(groups).filter(([, items]) => items.length).map(([label, items]) => ({ label, sessions: items }));
 }
+
+/** Joins agent messages that only used tools, which can be dozens in a row. */
+export function mergeTools(messages) {
+  const merged = [];
+  for (const message of messages) {
+    const last = merged.at(-1);
+    if (last && !last.text && !message.text && last.role !== 'user' && message.role !== 'user') last.tools = [...last.tools, ...message.tools || []];
+    else merged.push({ ...message, tools: message.tools || [] });
+  }
+  return merged;
+}
+
+const shortFolder = (cwd) => cwd.replace(/^(\/var)?\/(home|Users)\/[^/]+/, '~');
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -53,17 +68,26 @@ function element(tag, className, text) {
   return node;
 }
 
+/** "5 min", then the time of today, then the date. */
 function when(value) {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  if (Number.isNaN(date.getTime())) return '';
+  const minutes = Math.floor((Date.now() - date) / 60000);
+  if (minutes < 60) return minutes < 1 ? 'Now' : `${minutes} min`;
+  const day = date.toDateString() === new Date().toDateString();
+  return date.toLocaleString(undefined, day ? { timeStyle: 'short' } : { month: 'short', day: 'numeric' });
 }
 
 /** Agent text is untrusted, so it only ever becomes text. */
 export function messageView(message) {
   const view = element('article', `message ${message.role === 'user' ? 'user' : 'agent'}`);
-  const tools = message.tools?.length ? `Used ${message.tools.join(', ')}` : '';
-  view.append(element('p', 'meta', [message.role === 'user' ? 'You' : 'Agent', when(message.time), tools].filter(Boolean).join(' · ')));
   if (message.text) view.append(element('div', 'text', message.text));
+  const counts = new Map();
+  for (const tool of message.tools || []) counts.set(tool, (counts.get(tool) || 0) + 1);
+  const tools = [...counts].map(([tool, n]) => (n > 1 ? `${tool} ${n} times` : tool)).join(', ');
+  const time = message.text && when(message.time);
+  if (tools) view.append(element('p', 'meta', `Used ${tools}`));
+  else if (time) view.append(element('p', 'meta', time));
   return view;
 }
 
@@ -91,9 +115,16 @@ function start() {
   let current = '';
   let before = 0;
   let generation = 0;
-  let catalog = new Map(); // host -> { agents, profiles }
-  let failed = [];
-  let tabs = [];
+  const catalog = new Map(); // host -> { agents, profiles, sessions }
+  const failed = new Map(); // host -> error
+  const turns = new Map(); // host -> its polling loop
+  const rows = new Map(); // key -> row in the list
+  let layout = '';
+  let shown = new Set(); // messages on the page
+  let updated = 0;
+  let opened = false;
+  let minimized = false;
+  let tabs = JSON.parse(localStorage.getItem('tr.agentTabs') || '[]');
   let started = null; // A new conversation is not in the list until the agent saves it.
   let term = null;
   let attached = '';
@@ -104,6 +135,8 @@ function start() {
   const others = () => parseHosts(localStorage.getItem('tr.agentHosts') || '', location.origin);
   const lookup = (key) => sessions.find((item) => keyOf(item) === key) || (started && keyOf(started) === key ? started : null);
   const session = () => lookup(current);
+  const hostOf = (key) => key.split('@')[1] || '';
+  const place = ({ host, cwd }) => (host ? `${new URL(host).hostname.split('.')[0]}: ` : '') + shortFolder(cwd);
   /** Calls a session route on the computer that has the session. */
   const api = (key, part, body) => {
     const [id, host = ''] = key.split('@');
@@ -127,6 +160,7 @@ function start() {
     const pen = document.createElement('canvas').getContext('2d');
     pen.font = `${term.options.fontSize}px monospace`;
     const box = $('screen').getBoundingClientRect();
+    if (!box.width) return;
     const cols = Math.max(20, Math.min(400, Math.floor(box.width / pen.measureText('W').width)));
     const rows = Math.max(5, Math.min(200, Math.floor(box.height / (term.options.fontSize * 1.25))));
     term.resize(cols, rows);
@@ -147,7 +181,7 @@ function start() {
       if (attached !== id) return;
       say(error.message);
     }
-    if (attached === id) timer = setTimeout(() => poll(id), document.hidden ? 3000 : 200);
+    if (attached === id) timer = setTimeout(() => poll(id), document.hidden || minimized ? 3000 : 200);
   }
 
   function detach() {
@@ -163,7 +197,7 @@ function start() {
     $('term').hidden = false;
     $('scroll').hidden = true;
     if (!term) {
-      term = new window.Terminal({ fontSize: 12, scrollback: 0, theme: { background: '#09090b' } });
+      term = new window.Terminal({ fontSize: 12, scrollback: 0, theme: { background: getComputedStyle(document.documentElement).getPropertyValue('--terminal').trim() } });
       term.open($('screen'));
       term.onData((input) => {
         // The Ctrl key of the row applies to the next letter.
@@ -182,105 +216,165 @@ function start() {
   }
 
   async function startSession(body, host = '') {
-    $('terminal').disabled = true;
+    $('new').disabled = true;
     try {
       const { id } = await request('/api/agents/sessions', body, host);
       if (!UUID.test(id)) throw new Error('The computer sent a bad session id.');
       return keyOf({ id, host });
     } catch (error) {
-      $('chatState').textContent = error.message;
-      $('chatState').hidden = false;
+      ask({ title: 'Could not start the agent', text: error.message, action: 'OK', run: () => {} });
       return '';
     } finally {
-      $('terminal').disabled = false;
+      $('new').disabled = false;
     }
+  }
+
+  /** Rows stay the same elements while the list keeps its order, so a poll never takes one away under a finger. */
+  function rowOf(item) {
+    const key = keyOf(item);
+    if (!rows.has(key)) {
+      const row = element('div', 'row');
+      const link = element('a', 'session');
+      link.href = `#${key}`;
+      link.append(element('strong'), element('span'), element('span'));
+      const more = $('more').cloneNode(true);
+      more.removeAttribute('id');
+      more.hidden = false;
+      more.classList.add('rowMore');
+      more.onclick = () => openMenu(key);
+      row.append(link, more);
+      rows.set(key, row);
+    }
+    const row = rows.get(key);
+    const [link, more] = row.children;
+    const [title, folder, state] = link.children;
+    title.textContent = item.title;
+    folder.textContent = (item.agent === 'claude' ? '' : `${NAMES[item.agent]} in `) + place(item);
+    state.textContent = item.status === 'closed' ? when(item.updated * 1000) : STATUS[item.status];
+    state.className = item.status;
+    more.setAttribute('aria-label', `More for ${item.title}`);
+    if (key === current) link.setAttribute('aria-current', 'true');
+    else link.removeAttribute('aria-current');
+    return row;
   }
 
   function drawList() {
-    const groups = groupSessions(sessions, { status: $('status').value, text: $('search').value });
-    $('sessions').replaceChildren(...groups.flatMap(({ cwd, sessions: items }) => [
-      element('h3', '', cwd),
-      ...items.map((session) => {
-        const link = element('a', 'session');
-        link.href = `#${keyOf(session)}`;
-        if (keyOf(session) === current) link.setAttribute('aria-current', 'true');
-        link.append(element('strong', '', session.title), element('span', '',
-          [NAMES[session.agent] || session.agent, STATUS[session.status], when(session.updated * 1000)].filter(Boolean).join(' · ')));
-        return link;
-      }),
-    ]));
-    if (loaded) {
-      const problems = failed.join(' ');
-      // Only this computer can be turned on from here, and only when no other one has something to show.
-      const off = !sessions.length && /^Turned off/.test(problems);
-      $('listState').textContent = problems || (sessions.length ? 'No match' : 'No conversations');
-      $('off').hidden = !off;
-      $('filters').hidden = off;
-      $('listState').hidden = off || (!problems && groups.length > 0);
-    }
+    if (!loaded) return;
+    const groups = groupSessions(sessions, { status: document.querySelector('[name=status]:checked').value, text: $('search').value });
+    const nodes = groups.map(({ label, sessions: items }) => [label, items.map(rowOf)]);
+    const next = JSON.stringify(groups.map(({ label, sessions: items }) => [label, items.map(keyOf)]));
+    if (next !== layout) $('sessions').replaceChildren(...nodes.flatMap(([label, items]) => [element('h2', '', label), ...items]));
+    layout = next;
+    const problems = [...failed].map(([host, message]) => (host ? `${new URL(host).hostname}: ${message}` : message)).join(' ');
+    // Only this computer can be turned on from here, and only when no other one has something to show.
+    const off = !sessions.length && /^Turned off/.test(problems);
+    $('listState').textContent = problems || (sessions.length ? 'No conversation matches.' : 'No conversations yet. Start one with New.');
+    $('off').hidden = !off;
+    $('filters').hidden = off;
+    $('listState').hidden = off || (!problems && groups.length > 0);
   }
 
   function drawTabs() {
+    localStorage.setItem('tr.agentTabs', JSON.stringify(tabs));
     $('tabs').hidden = tabs.length < 2;
     $('tabs').replaceChildren(...tabs.map((key) => {
       const tab = element('span', 'tab');
       const found = lookup(key);
-      const link = element('a', '', [found?.host && new URL(found.host).hostname.split('.')[0], found?.title || 'Conversation']
-        .filter(Boolean).join(': '));
+      const link = element('a', '', found?.title || 'Conversation');
       link.href = `#${key}`;
       if (key === current) link.setAttribute('aria-current', 'page');
-      const close = element('button', '', '×');
+      const close = element('button', 'iconButton');
       close.type = 'button';
-      close.setAttribute('aria-label', `Close ${link.textContent}`);
-      close.onclick = () => {
-        tabs = tabs.filter((other) => other !== key);
-        if (key === current) location.hash = tabs.at(-1) || '';
-        drawTabs();
-      };
+      close.append(cross());
+      close.setAttribute('aria-label', `Close tab ${link.textContent}`);
+      close.onclick = () => closeTab(key);
       tab.append(link, close);
       return tab;
     }));
+  }
+  const cross = () => {
+    const svg = $('more').firstElementChild.cloneNode(true);
+    svg.firstElementChild.setAttribute('d', 'M18 6 6 18M6 6l12 12');
+    return svg;
+  };
+  function closeTab(key) {
+    tabs = tabs.filter((other) => other !== key);
+    if (key === current) location.hash = tabs.at(-1) || '';
+    drawTabs();
   }
 
   function drawTitle() {
     const found = session();
     $('title').textContent = found?.title || '';
-    $('folder').textContent = found ? [found.host && new URL(found.host).hostname, found.cwd].filter(Boolean).join(' · ') : '';
-    $('terminal').hidden = !found;
+    $('folder').textContent = found ? place(found) : '';
+    $('chatHeader').hidden = !current;
+    $('more').hidden = !found;
+    // Only Claude's messages can be read, so the others have just the terminal.
+    $('terminal').hidden = !found || (Boolean(attached) && found.agent !== 'claude');
     $('terminal').textContent = attached ? 'Chat' : found?.terminal ? 'Terminal' : 'Resume';
-    $('mic').hidden = !found?.terminal || found.agent !== 'claude';
-    $('stop').hidden = !found?.terminal;
     $('composer').hidden = !found?.terminal || found.agent !== 'claude' || Boolean(attached);
-    if (found && !attached && found.agent !== 'claude') $('terminal').textContent = 'Terminal';
   }
 
-  /** Draws after every answer: a computer that is off takes 15 s to fail and must not hold up the others. */
-  async function loadList() {
-    $('reload').disabled = true;
-    const hosts = ['', ...others()];
-    const values = hosts.map((host) => catalog.get(host));
-    const errors = [];
-    await Promise.all(hosts.map(async (host, index) => {
+  /** Every computer has its own loop: one that is off takes 15 s to fail and must not hold up the others. */
+  async function refresh(host = '') {
+    const turn = {};
+    turns.set(host, turn);
+    if (!document.hidden && !minimized) {
+      let value;
+      let problem = '';
       try {
         const [{ agents }, list] = await Promise.all([request('/api/agents', null, host), request('/api/agents/sessions', null, host)]);
-        values[index] = cleanReply(agents, list.sessions, host);
+        value = cleanReply(agents, list.sessions, host);
       } catch (error) {
-        values[index] = undefined;
-        errors[index] = host ? `${new URL(host).hostname}: ${error.message}` : error.message;
+        problem = error.message;
       }
-      if (!index) loaded = true;
-      catalog = new Map(hosts.flatMap((name, i) => (values[i] ? [[name, values[i]]] : [])));
-      failed = errors.filter(Boolean);
-      sessions = [...catalog.values()].flatMap((value) => value.sessions).sort((x, y) => y.updated - x.updated);
-      const local = catalog.get('');
-      $('installed').textContent = (local?.agents || []).map((id) =>
-        `${NAMES[id] || id}${id === 'claude' && local.profiles.length > 1 ? ` (${local.profiles.length} profiles)` : ''}`).join(', ');
-      $('new').hidden = ![...catalog.values()].some(({ agents }) => agents.length);
-      drawList();
-      drawTitle();
-      drawTabs();
-    }));
-    $('reload').disabled = false;
+      if (turns.get(host) !== turn) return;
+      // A computer that misses one answer keeps its conversations on the page.
+      if (value) catalog.set(host, value);
+      if (problem) failed.set(host, problem);
+      else failed.delete(host);
+      if (/^Turned off/.test(problem)) catalog.delete(host);
+      if (!host) loaded = true;
+      draw();
+      if (!opened && hostOf(location.hash.slice(1)) === host) open();
+      else if (hostOf(current) === host) await follow().catch(() => {});
+    }
+    setTimeout(() => { if (turns.get(host) === turn) refresh(host); }, 3000);
+  }
+  function refreshAll() {
+    for (const host of ['', ...others()]) refresh(host);
+  }
+
+  function draw() {
+    sessions = [...catalog.values()].flatMap((value) => value.sessions).sort((x, y) => y.updated - x.updated);
+    $('new').hidden = ![...catalog.values()].some(({ agents }) => agents.length);
+    drawList();
+    drawTitle();
+    if (tabs.length > 1) drawTabs();
+  }
+
+  const nameOf = (message) => JSON.stringify([message.role, message.time, message.text, message.tools]);
+  /** The views of the messages that are not on the page yet. */
+  function fresh(messages) {
+    const added = messages.filter((message) => !shown.has(nameOf(message)));
+    added.forEach((message) => shown.add(nameOf(message)));
+    return mergeTools(added).map(messageView);
+  }
+
+  /** Adds what the agent wrote since the last look. */
+  async function follow() {
+    const found = session();
+    if (!found || attached || found.agent !== 'claude' || !shown.size && !$('chatState').textContent.startsWith('No messages')) return;
+    if (found.status === 'closed' && found.updated === updated) return;
+    const mine = generation;
+    const page = await api(current, 'messages?before=0');
+    if (mine !== generation || attached) return;
+    updated = found.updated;
+    const scroll = $('scroll');
+    const atEnd = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+    $('messages').append(...fresh(page.messages));
+    if ($('messages').childElementCount) $('chatState').hidden = true;
+    if (atEnd) scroll.scrollTop = scroll.scrollHeight;
   }
 
   async function loadMessages(first) {
@@ -298,50 +392,122 @@ function start() {
       }
       const scroll = $('scroll');
       const fromEnd = scroll.scrollHeight - scroll.scrollTop;
-      $('messages').prepend(...messages.map(messageView));
+      $('messages').prepend(...fresh(messages));
       $('older').hidden = !before;
-      $('chatState').textContent = 'No messages';
+      $('chatState').textContent = 'No messages yet';
       $('chatState').hidden = Boolean($('messages').childElementCount);
       scroll.scrollTop = scroll.scrollHeight - fromEnd;
       return true;
     } catch (error) {
       if (mine !== generation) return;
-      $('chatState').textContent = error.message;
+      // The agent saves a new conversation with its first message.
+      $('chatState').textContent = isNew() ? 'No messages yet' : error.message;
       $('chatState').hidden = false;
     } finally {
       if (mine === generation) $('older').disabled = false;
     }
   }
 
-  async function open() {
-    if (current !== location.hash.slice(1)) stopVoice();
+  const isNew = () => Boolean(started) && current === keyOf(started) && !sessions.some((item) => keyOf(item) === current);
+
+  async function showChat() {
     detach();
-    current = location.hash.slice(1);
     generation++;
     before = 0;
-    if (current && !tabs.includes(current)) tabs.push(current);
-    drawTabs();
-    document.body.classList.toggle('open', Boolean(current));
+    shown = new Set();
+    updated = session()?.updated || 0;
     $('messages').replaceChildren();
     $('older').hidden = true;
     $('chatState').hidden = false;
     $('chatState').textContent = current ? 'Loading' : 'Choose a conversation';
+    if (current && await loadMessages(true)) $('scroll').scrollTop = $('scroll').scrollHeight;
+  }
+
+  function open() {
+    opened = true;
+    if (current !== location.hash.slice(1)) stopVoice();
+    detach();
+    current = location.hash.slice(1);
+    if (current && !tabs.includes(current)) tabs.push(current);
+    drawTabs();
+    document.body.classList.toggle('open', Boolean(current));
     drawList();
     drawTitle();
     // A new conversation has no saved history yet, and other agents have none that is read.
-    if (current && ((started && current === keyOf(started)) || (session() && session().agent !== 'claude'))) {
-      $('chatState').hidden = true;
+    if (current && (isNew() || (session() && session().agent !== 'claude'))) {
+      generation++;
       attach(current);
-      return;
+    } else {
+      showChat();
     }
-    if (current && await loadMessages(true)) $('scroll').scrollTop = $('scroll').scrollHeight;
   }
+
+  // The phone apps show no window.confirm(), so the page asks by itself.
+  /** Runs `run(value)` when confirmed. An error stays in the dialog. */
+  function ask({ title, text = '', action, danger = false, value, run }) {
+    $('askTitle').textContent = title;
+    $('askText').textContent = text;
+    $('askState').textContent = '';
+    $('askRow').hidden = value === undefined;
+    $('askValue').required = value !== undefined;
+    $('askValue').value = value || '';
+    $('askAction').textContent = action;
+    $('askAction').className = danger ? 'danger' : 'primary';
+    $('ask').querySelector('form').onsubmit = async (event) => {
+      event.preventDefault();
+      $('askAction').disabled = true;
+      $('askState').textContent = '';
+      try {
+        await run($('askValue').value.trim());
+        $('ask').close();
+      } catch (error) {
+        $('askState').textContent = error.message;
+      } finally {
+        $('askAction').disabled = false;
+      }
+    };
+    $('ask').showModal();
+    if (value !== undefined) $('askValue').select();
+  }
+  $('askCancel').onclick = () => $('ask').close();
+
+  function openMenu(key) {
+    const found = lookup(key);
+    if (!found) return;
+    const items = [];
+    if (found.agent === 'claude') items.push(['Rename', () => ask({
+      title: 'Rename conversation', action: 'Save', value: found.title,
+      run: async (title) => { await api(key, 'rename', { title }); refresh(found.host); },
+    })]);
+    if (found.terminal) {
+      items.push(['Show on the computer', () => api(key, 'show', {}).catch((error) => ask({ title: error.message, action: 'OK', run: () => {} }))]);
+      items.push(['Stop', () => ask({
+        title: 'Stop this agent?', text: `"${found.title}" ends now. The conversation stays in the list.`, action: 'Stop', danger: true,
+        run: async () => { await api(key, 'stop', {}); if (started && key === keyOf(started)) started = null; closeTab(key); refresh(found.host); },
+      }), true]);
+    } else if (found.status === 'closed') {
+      items.push(['Delete', () => ask({
+        title: 'Delete this conversation?', text: `"${found.title}" moves to the trash of the computer.`, action: 'Delete', danger: true,
+        run: async () => { await api(key, 'delete', {}); closeTab(key); refresh(found.host); },
+      }), true]);
+    }
+    $('menuTitle').textContent = found.title;
+    $('menuItems').replaceChildren(...items.map(([label, run, danger]) => {
+      const button = element('button', danger ? 'danger' : '', label);
+      button.type = 'button';
+      button.onclick = () => { $('menu').close(); run(); };
+      return button;
+    }));
+    $('menu').showModal();
+  }
+  $('more').onclick = () => openMenu(current);
+  $('menu').onclick = (event) => { if (event.target === $('menu')) $('menu').close(); };
 
   const voice = createVoice({
     language: () => $('language').value,
     say: (text, cancellable) => {
       $('voiceState').textContent = cancellable ? `${text} (tap to cancel)` : text;
-      $('voiceState').hidden = !text;
+      $('voiceBar').hidden = !text;
     },
     send: (text) => api(current, 'message', { text }),
     poll: async () => {
@@ -353,55 +519,66 @@ function start() {
   function stopVoice() {
     voice.stop();
     $('mic').setAttribute('aria-pressed', 'false');
-    $('voiceState').hidden = true;
+    $('voiceBar').hidden = true;
   }
   $('mic').onclick = () => {
     if (voice.on) { stopVoice(); return; }
     if (!voice.supported) {
       $('voiceState').textContent = "This browser has no speech recognition. Use the keyboard's dictation key.";
-      $('voiceState').hidden = false;
+      $('voiceBar').hidden = false;
       return;
     }
     $('mic').setAttribute('aria-pressed', 'true');
+    $('voiceState').textContent = 'Listening';
+    $('voiceBar').hidden = false;
     voice.start();
   };
   $('voiceState').onclick = () => voice.cancel();
   $('language').value = localStorage.getItem('tr.voiceLanguage') || (navigator.language.startsWith('vi') ? 'vi-VN' : 'en-US');
-  $('language').onchange = () => { localStorage.setItem('tr.voiceLanguage', $('language').value); stopVoice(); };
-  // Inside a remote session the back arrow closes the layer instead of leaving the session.
+  $('language').onchange = () => { localStorage.setItem('tr.voiceLanguage', $('language').value); if (voice.on) { stopVoice(); $('mic').click(); } };
+  // Inside a remote session the back arrow hides the layer: the session and this page both stay as they are.
+  // The phone app's choice. Inside the viewer's layer only the viewer has it.
+  const theme = window.tailremoteDefaults?.theme ?? (window.parent !== window ? window.parent.document.documentElement.dataset.theme : '');
+  if (theme) document.documentElement.dataset.theme = theme;
   if (window.parent !== window) {
-    document.querySelector('#list a.iconButton').onclick = (event) => {
+    $('leave').onclick = (event) => {
       event.preventDefault();
       stopVoice();
+      minimized = true;
       window.parent.postMessage('agents-close', location.origin);
     };
+    window.addEventListener('message', (event) => {
+      if (event.source !== window.parent || event.origin !== location.origin || event.data !== 'agents-open') return;
+      minimized = false;
+      refreshAll();
+    });
   }
 
   $('terminal').onclick = async () => {
-    if (attached) {
-      detach();
-      if (started && current === keyOf(started)) await loadList();
-      open();
-      return;
-    }
+    if (attached) { showChat(); return; }
     const found = session();
-    if (!found.terminal) {
+    const key = keyOf(found);
+    const resume = async (takeOver) => {
       // The folder of a saved conversation belongs to every profile; the first one can resume it.
       const profile = catalog.get(found.host || '')?.profiles[0]?.dir;
-      const id = await startSession({ profile, id: found.id, cwd: found.cwd }, found.host);
-      if (!id) return;
-      found.terminal = true;
+      await request('/api/agents/sessions', { profile, id: found.id, cwd: found.cwd, takeOver }, found.host);
+      const latest = lookup(key);
+      if (latest) latest.terminal = true;
+      if (current === key) attach(key);
+    };
+    if (found.terminal) { attach(key); return; }
+    if (found.status !== 'closed') {
+      ask({
+        title: 'Continue here?',
+        text: `This conversation is open in another terminal on the computer. That one closes and the conversation goes on here.${
+          found.status === 'busy' ? ' The agent is working now, and its current step is cut off.' : ''}`,
+        action: 'Resume', run: () => resume(true),
+      });
+      return;
     }
-    if (current === keyOf(found)) attach(current);
-  };
-  $('stop').onclick = async () => {
-    const found = session();
-    if (!window.confirm(`Stop "${found.title}"? The agent ends now.`)) return;
-    await api(keyOf(found), 'stop', {}).catch((error) => say(error.message));
-    started = null;
-    tabs = tabs.filter((key) => key !== keyOf(found));
-    location.hash = '';
-    loadList();
+    $('terminal').disabled = true;
+    await resume(false).catch((error) => ask({ title: 'Could not resume', text: error.message, action: 'OK', run: () => {} }));
+    $('terminal').disabled = false;
   };
   function chooseAgent() {
     const [agent, host] = $('agent').value.split('@');
@@ -437,19 +614,22 @@ function start() {
   $('computers').onclose = () => {
     if ($('computers').returnValue !== 'save') return;
     localStorage.setItem('tr.agentHosts', parseHosts($('addresses').value, location.origin).join('\n'));
-    loadList();
+    const hosts = ['', ...others()];
+    for (const host of [...turns.keys()].filter((name) => !hosts.includes(name))) [turns, catalog, failed].forEach((map) => map.delete(host));
+    draw();
+    refreshAll();
   };
   $('composer').onsubmit = async (event) => {
     event.preventDefault();
     const id = current;
-    const button = $('composer').querySelector('button');
+    const button = $('composer').querySelector('[type=submit]');
     button.disabled = true;
     $('sendState').textContent = '';
     try {
       await api(id, 'message', { text: $('message').value });
       $('message').value = '';
       // The agent saves the message a moment after it gets it.
-      setTimeout(() => { if (current === id && !attached) open(); }, 1500);
+      setTimeout(() => { if (current === id) follow().catch(() => {}); }, 1500);
     } catch (error) {
       $('sendState').textContent = error.message;
     } finally {
@@ -457,11 +637,11 @@ function start() {
     }
   };
   $('keys').onclick = (event) => {
-    const key = event.target.dataset.key;
-    if (key) send({ input: KEYS[key] });
-    if (event.target.id === 'ctrl') event.target.setAttribute('aria-pressed', String(event.target.getAttribute('aria-pressed') !== 'true'));
-    if (event.target.id === 'onHost') api(attached, 'show', {}).then(() => say('Opened on the computer.')).catch((error) => say(error.message));
-    else term.focus();
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.dataset.key) send({ input: KEYS[button.dataset.key] });
+    else button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
+    term.focus();
   };
 
   $('turnOn').onclick = async () => {
@@ -469,14 +649,13 @@ function start() {
     $('offState').textContent = '';
     try {
       await request('/api/settings', { agents: true });
-      await loadList();
+      await refresh();
     } catch (error) {
       $('offState').textContent = error.message;
     } finally {
       $('turnOn').disabled = false;
     }
   };
-  $('reload').onclick = () => { loadList(); if (current && !attached) open(); };
   $('older').onclick = () => loadMessages(false);
   $('search').oninput = drawList;
   $('status').onchange = drawList;
@@ -486,8 +665,9 @@ function start() {
     document.body.style.height = `${window.visualViewport.height}px`;
     window.scrollTo(0, 0);
   });
-  loadList();
-  open();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll(); });
+  document.body.classList.toggle('open', location.hash.length > 1);
+  refreshAll();
 }
 
 if (typeof document !== 'undefined' && document.getElementById('sessions')) start();

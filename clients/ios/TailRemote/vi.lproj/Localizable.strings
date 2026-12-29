@@ -1,5 +1,4 @@
 "Disconnect" = "Ngắt kết nối";
-"Disconnect from this computer?" = "Ngắt kết nối khỏi máy này?";
 "Done" = "Xong";
 "Devices" = "Thiết bị";
 "Settings" = "Cài đặt";
@@ -64,3 +63,7 @@
 "%@ asks:" = "%@ hỏi:";
 "On this iPad" = "Trên iPad này";
 "This iPad's Telex/VNI" = "Telex/VNI của iPad này";
+"Leave this computer?" = "Rời khỏi máy này?";
+"Minimize" = "Thu nhỏ, giữ kết nối";
+"Connected" = "Đang kết nối";
+"Open" = "Mở";

@@ -204,5 +204,9 @@ export function installDevices({ getHost, getCurrent, setLabel, showToast, t }) 
 
   $('cameraButton').onclick = () => toggle('camera');
   $('microphoneButton').onclick = () => toggle('microphone');
+  // Out of sight, nothing here may keep listening or filming.
+  window.addEventListener('tailremote-minimized', ({ detail }) => {
+    if (detail) for (const kind of ['camera', 'microphone']) if (running[kind]) stop(kind);
+  });
   return { refresh, setMicGain, getMicGain: () => micGain };
 }

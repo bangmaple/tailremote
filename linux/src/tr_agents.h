@@ -17,13 +17,22 @@ bool tr_agents_has_profile(const char *home, const char *dir);
 bool tr_agents_find_program(const char *program, const char *path, char *out, size_t cap);
 /* A Claude Code process has this session open. */
 bool tr_agents_is_live(const char *home, const char *id);
+/* Ends the programs that have this session open and waits for them, up to 8 s. True = none is left.
+ * `profile` gets the profile of the ended program, or stays as it was. */
+bool tr_agents_end_live(const char *home, const char *id, char *profile, size_t cap);
+/* Gives a saved conversation another title. Returns 200, 400, 404 or 500. */
+int tr_agents_rename(const char *home, const char *id, const char *title);
+/* The file of a saved conversation, or false. */
+bool tr_agents_file(const char *home, const char *id, char *out, size_t cap);
+/* Moves a saved conversation to the desktop's trash. 409 while a program has it open. */
+int tr_agents_delete(const char *home, const char *id);
 
 /* Terminals: tmux sessions on a socket of their own, each named after its conversation.
- * `id` NULL = new conversation, else resume it. Writes the id used to `out` (37 bytes).
+ * `id` NULL = new conversation, else resume it; `take_over` first ends the program that has it open. Writes the id used to `out` (37 bytes).
  * Returns 200, 400, 404, 409 (open in another program) or 500.
  * `agent` is "claude", "codex" or "antigravity"; only Claude has profiles and can resume. */
 int tr_agents_term_start(const char *home, const char *path, const char *agent, const char *profile, const char *id,
-                         const char *cwd, char *out);
+                         bool take_over, const char *cwd, char *out);
 bool tr_agents_term_exists(const char *id);
 /* One line per terminal: id, agent, start time and folder, tab separated. */
 void tr_agents_term_list(char *out, size_t cap);

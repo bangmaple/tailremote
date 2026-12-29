@@ -714,7 +714,7 @@ export function initSession({
     ov()?.clearSlowConnect();
     $('connection').hidden = true;
     refreshSound();
-    if (!panel.open && !$('agentsLayer')) stage.focus({ preventScroll: true });
+    if (!panel.open && $('agentsLayer')?.hidden !== false) stage.focus({ preventScroll: true });
     onFirstFrame();
   };
 

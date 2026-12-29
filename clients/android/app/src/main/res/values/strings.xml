@@ -6,7 +6,7 @@
     <string name="connect">Connect</string>
     <string name="load_failed">Cannot reach the computer: %1$s</string>
     <string name="downloading">Downloading %1$s</string>
-    <string name="leave">Disconnect from this computer?</string>
+    <string name="leave">Leave this computer?</string>
     <string name="recent">Recent</string>
     <string name="favorite">favorite</string>
     <string name="favorites">Favorites</string>
@@ -57,4 +57,8 @@
     <string name="allow">Allow</string>
     <string name="deny">Deny</string>
     <string name="answer_failed">Could not answer. Try again.</string>
+    <string name="minimize">Minimize</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="connected">Connected</string>
+    <string name="open">Open</string>
 </resources>

@@ -3,6 +3,7 @@
 
 #include <assert.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,19 +70,43 @@ static const tr_jv_t *session(const tr_jv_t *root, const char *id) {
 
 static const char *field(const tr_jv_t *v, const char *key) { return tr_jv_str(tr_jv_get(v, key), ""); }
 
+/* Says that process `pid` has conversation `id` open. */
+static void put_live(const char *rel, pid_t pid, const char *id, const char *status) {
+    char path[64], stat[1024] = "", json[512], *save = NULL;
+    snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+    FILE *f = fopen(path, "r");
+    assert(f && fgets(stat, sizeof(stat), f) && fclose(f) == 0);
+    char *p = strtok_r(strrchr(stat, ')') + 1, " ", &save);
+    for (int i = 3; i < 22; ++i) p = strtok_r(NULL, " ", &save);
+    snprintf(json, sizeof(json), "{\"pid\":%d,\"procStart\":\"%s\",\"sessionId\":\"%s\",\"status\":\"%s\"}", (int)pid, p, id, status);
+    put(rel, json);
+}
+
 /* A stand-in "claude" that echoes what it gets, on a tmux server below the test home. */
+/* Conversation B open in a program outside the host. */
+static pid_t start_other(const char *config) {
+    char cmd[700];
+    snprintf(cmd, sizeof(cmd), "CLAUDE_CONFIG_DIR=%s sleep 20 >/dev/null 2>&1 & echo $!", config);
+    FILE *f = popen(cmd, "r");
+    pid_t pid = 0;
+    assert(f && fscanf(f, "%d", &pid) == 1 && pclose(f) == 0);
+    usleep(100000);
+    put_live(".claude/sessions/4.json", pid, B, "idle");
+    return pid;
+}
+
 static void test_terminal(void) {
     assert(setenv("TMUX_TMPDIR", home, 1) == 0 && unsetenv("INVOCATION_ID") == 0 && unsetenv("TMUX") == 0);
     assert(mkdir(at("fake"), 0700) == 0);
-    put("fake/claude", "#!/bin/sh\necho \"args $*\"\nexec cat\n");
+    put("fake/claude", "#!/bin/sh\necho \"args $*\"\necho \"profile ${CLAUDE_CONFIG_DIR#\"$HOME\"}\"\nexec cat\n");
     assert(chmod(at("fake/claude"), 0700) == 0);
     char path[600], id[37];
     snprintf(path, sizeof(path), "%s:/usr/bin:/bin", at("fake"));
-    assert(tr_agents_term_start(home, path, "claude", ".claude-none", NULL, home, id) == 400);
-    assert(tr_agents_term_start(home, path, "claude", ".claude", "x", home, id) == 400);
-    assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, "relative", id) == 400);
-    assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, "/tmp/#(id)", id) == 400);
-    assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, home, id) == 200 && tr_agents_valid_id(id));
+    assert(tr_agents_term_start(home, path, "claude", ".claude-none", NULL, false, home, id) == 400);
+    assert(tr_agents_term_start(home, path, "claude", ".claude", "x", false, home, id) == 400);
+    assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, false, "relative", id) == 400);
+    assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, false, "/tmp/#(id)", id) == 400);
+    assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, false, home, id) == 200 && tr_agents_valid_id(id));
     assert(tr_agents_term_exists(id));
     assert(tr_agents_term_resize(id, 120, 40) == 200 && tr_agents_term_resize(id, 1, 1) == 400);
     assert(tr_agents_term_input(id, "Ti\xe1\xba\xbfng $(id);\r") == 200);
@@ -107,11 +132,31 @@ static void test_terminal(void) {
     assert(tr_agents_term_input(id, "\rpadpadpadpadpadEsc to cancel\r") == 200);
     usleep(300000);
     assert(tr_agents_term_message(id, "yes") == 409);
+    /* Resume: another program has it open, so only a take-over ends that one and starts here with its profile. */
+    char again[37];
+    pid_t pid = start_other("/tmp");
+    /* An unknown profile or a missing program must leave the other one running. */
+    assert(tr_agents_term_start(home, path, "claude", ".claude", B, true, home, again) == 409 && kill(pid, 0) == 0);
+    assert(kill(pid, SIGKILL) == 0);
+    pid = start_other(at(".claude-work/"));
+    assert(tr_agents_term_start(home, "/nowhere", "claude", ".claude", B, true, home, again) == 404 && kill(pid, 0) == 0);
+    assert(tr_agents_term_start(home, path, "claude", ".claude", B, false, home, again) == 409);
+    assert(tr_agents_delete(home, B) == 409);
+    assert(tr_agents_term_start(home, path, "claude", ".claude", B, true, home, again) == 200 && !strcmp(again, B));
+    assert(kill(pid, 0) != 0 && !tr_agents_is_live(home, B));
+    usleep(300000);
+    tr_jb_init(&jb, 256);
+    assert(tr_agents_term_screen(&jb, B) == 200);
+    v = take(&jb);
+    assert(strstr(tr_jv_str(tr_jv_get(v, "screen"), ""), "args --resume " B));
+    assert(strstr(tr_jv_str(tr_jv_get(v, "screen"), ""), "profile " ) && strstr(tr_jv_str(tr_jv_get(v, "screen"), ""), "-work"));
+    tr_json_free(v);
+    assert(tr_agents_delete(home, B) == 409 && tr_agents_term_stop(B) == 200);
     char other[37];
     put("fake/codex", "#!/bin/sh\nexec cat\n");
     assert(chmod(at("fake/codex"), 0700) == 0);
-    assert(tr_agents_term_start(home, path, "shell", "", NULL, home, other) == 400);
-    assert(tr_agents_term_start(home, path, "codex", "", NULL, home, other) == 200);
+    assert(tr_agents_term_start(home, path, "shell", "", NULL, false, home, other) == 400);
+    assert(tr_agents_term_start(home, path, "codex", "", NULL, false, home, other) == 200);
     assert(tr_agents_term_message(other, "hello") == 403);
     tr_jb_init(&jb, 256);
     tr_agents_write_sessions(&jb, home);
@@ -204,13 +249,8 @@ int main(void) {
     assert(status_of(L) == 404 && status_of("../../x") == 400);
 
     /* A is run by this process; B names this pid with another start time. */
-    char stat[1024] = "", json[512], *save = NULL;
-    f = fopen("/proc/self/stat", "r");
-    assert(f && fgets(stat, sizeof(stat), f) && fclose(f) == 0);
-    char *p = strtok_r(strrchr(stat, ')') + 1, " ", &save);
-    for (int i = 3; i < 22; ++i) p = strtok_r(NULL, " ", &save);
-    snprintf(json, sizeof(json), "{\"pid\":%d,\"procStart\":\"%s\",\"sessionId\":\"" A "\",\"status\":\"busy\"}", getpid(), p);
-    put(".claude/sessions/1.json", json);
+    char json[512];
+    put_live(".claude/sessions/1.json", getpid(), A, "busy");
     snprintf(json, sizeof(json), "{\"pid\":%d,\"procStart\":\"1\",\"sessionId\":\"" B "\",\"status\":\"busy\"}", getpid());
     put(".claude/sessions/2.json", json);
     put(".claude/sessions/3.json", "{broken");
@@ -241,7 +281,32 @@ int main(void) {
     assert(!strcmp(field(session(v, A), "status"), "busy") && !strcmp(field(session(v, B), "status"), "closed"));
     tr_json_free(v);
 
+    /* Another title, then the trash. The stand-in moves what it is given. */
+    assert(tr_agents_rename(home, B, "") == 400 && tr_agents_rename(home, B, "a\nb") == 400 && tr_agents_rename(home, L, "x") == 404);
+    char longest[604] = "";
+    for (int i = 0; i < 200; ++i) strcat(longest, "\xe1\xba\xbf");
+    assert(tr_agents_rename(home, B, longest) == 200);
+    tr_jb_init(&jb, 256);
+    tr_agents_write_sessions(&jb, home);
+    v = take(&jb);
+    assert(!strcmp(field(session(v, B), "title"), longest));
+    tr_json_free(v);
+    assert(tr_agents_rename(home, B, strcat(longest, "x")) == 400);
+    assert(tr_agents_rename(home, B, " Ti\xe1\xba\xbfng \"Vi\xe1\xbb\x87t\"") == 200);
+    tr_jb_init(&jb, 256);
+    tr_agents_write_sessions(&jb, home);
+    v = take(&jb);
+    assert(!strcmp(field(session(v, B), "title"), "Ti\xe1\xba\xbfng \"Vi\xe1\xbb\x87t\""));
+    tr_json_free(v);
+
     test_terminal();
+    put("fake/gio", "#!/bin/sh\n[ \"$1 $2\" = 'trash --' ] && mv \"$3\" \"$HOME/trash/\"\n");
+    assert(chmod(at("fake/gio"), 0700) == 0 && mkdir(at("trash"), 0700) == 0 && mkdir(at(".claude/projects/p/" WIDE), 0700) == 0);
+    char path[600];
+    snprintf(path, sizeof(path), "%s:/usr/bin:/bin", at("fake"));
+    assert(setenv("PATH", path, 1) == 0 && setenv("HOME", home, 1) == 0);
+    assert(tr_agents_delete(home, WIDE) == 200 && tr_agents_delete(home, WIDE) == 404 && tr_agents_delete(home, L) == 404);
+    assert(access(at("trash/" WIDE ".jsonl"), F_OK) == 0 && access(at("trash/" WIDE), F_OK) == 0);
     char cmd[128];
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", home);
     assert(system(cmd) == 0);

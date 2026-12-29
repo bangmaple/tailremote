@@ -29,7 +29,7 @@ static void send_value(tailhttp_conn_t *conn, tr_jb_t *jb, const char *headers) 
     free(json);
 }
 
-/* POST sessions = start or resume; then sessions/<id>/terminal (keys and size), /message or /stop. */
+/* POST sessions = start or resume; then sessions/<id>/terminal (keys and size), /message, /rename, /delete or /stop. */
 static int change(tr_jb_t *jb, const tailhttp_req_t *req, const char *home, const char *path) {
     static const char sessions[] = "/api/agents/sessions";
     if (strncmp(req->path, sessions, sizeof(sessions) - 1)) return 404;
@@ -41,6 +41,7 @@ static int change(tr_jb_t *jb, const tailhttp_req_t *req, const char *home, cons
         const char *resume = tr_jv_str(tr_jv_get(body, "id"), "");
         status = tr_agents_term_start(home, path, tr_jv_str(tr_jv_get(body, "agent"), "claude"),
                                       tr_jv_str(tr_jv_get(body, "profile"), ""), *resume ? resume : NULL,
+                                      tr_jv_bool(tr_jv_get(body, "takeOver"), false),
                                       tr_jv_str(tr_jv_get(body, "cwd"), ""), id);
         if (status == 200) {
             fprintf(stderr, "[agents] %s %s session %s\n", req->peer_ip, *resume ? "resumed" : "started", id);
@@ -55,6 +56,12 @@ static int change(tr_jb_t *jb, const tailhttp_req_t *req, const char *home, cons
         if (slash && !strcmp(slash, "/stop")) {
             status = tr_agents_term_stop(id);
             if (status == 200) fprintf(stderr, "[agents] %s stopped session %s\n", req->peer_ip, id);
+        } else if (slash && !strcmp(slash, "/rename")) {
+            status = tr_agents_rename(home, id, tr_jv_str(tr_jv_get(body, "title"), ""));
+            if (status == 200) fprintf(stderr, "[agents] %s renamed session %s\n", req->peer_ip, id);
+        } else if (slash && !strcmp(slash, "/delete")) {
+            status = tr_agents_delete(home, id);
+            if (status == 200) fprintf(stderr, "[agents] %s moved session %s to the trash\n", req->peer_ip, id);
         } else if (slash && !strcmp(slash, "/show")) {
             status = tr_agents_term_show(id);
             if (status == 200) fprintf(stderr, "[agents] %s showed session %s on this screen\n", req->peer_ip, id);
@@ -138,11 +145,15 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
     tr_jb_free(&jb);
     send_problem(conn, status,
                         status == 403   ? "Chat works with Claude only. Type in the terminal."
-                        : status == 400   ? (strstr(req->path, "/message") ? "A message cannot start with ! or /. Type that in the terminal."
+                        : status == 400   ? (strstr(req->path, "/rename") ? "A title needs 1 to 200 characters on one line."
+                                             : strstr(req->path, "/message") ? "A message cannot start with ! or /. Type that in the terminal."
                                                           : "Invalid request.")
                         : status == 409 ? (strstr(req->path, "/message") ? "The agent is asking a question. Answer it in the terminal."
+                                                                        : strstr(req->path, "/delete") ? "This conversation is running. Stop it first."
                                                                         : "This session is open in another program. Close it there first.")
-                        : status == 500 ? "Could not start the terminal."
+                        : status == 500 ? (strstr(req->path, "/delete") ? "Could not move it to the trash."
+                                           : strstr(req->path, "/rename") ? "Could not save the title."
+                                                                          : "Could not start the terminal.")
                                         : "Not found.",
                         headers);
 }

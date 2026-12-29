@@ -54,18 +54,41 @@ extension Color {
 @MainActor private let isPad = UIDevice.current.userInterfaceIdiom == .pad
 
 struct ContentView: View {
-    @State private var target: URL?
+    /// One of the host's pages, over the tabs.
+    @State private var page: URL?
+    /// The computers that stay connected. At most one of them is on screen.
+    @State private var sessions: [Session] = []
+    @State private var front: URL?
     @State private var problem: String?
     @State private var leaving = false
-    @State private var pageHasBar = false
     @State private var tab = 0
     @StateObject private var ai = AIWatch()
     @Environment(\.scenePhase) private var scenePhase
 
-    /// A computer's screen is up, not one of the host's pages.
-    private var inSession: Bool {
-        guard let target else { return false }
-        return !target.path.hasPrefix("/agents") && !target.path.hasPrefix("/settings")
+    struct Session: Identifiable {
+        let address: URL
+        var hasBar = false
+        var id: URL { address }
+    }
+
+    private var inSession: Bool { front != nil }
+
+    private func open(_ address: URL) {
+        if address.path.hasPrefix("/agents") || address.path.hasPrefix("/settings") {
+            page = address
+            return
+        }
+        if let known = sessions.first(where: { Address.sameOrigin($0.address, address) }) {
+            front = known.address
+        } else {
+            sessions.append(Session(address: address))
+            front = address
+        }
+    }
+
+    private func close(_ address: URL) {
+        sessions.removeAll { $0.address == address }
+        if front == address { front = nil }
     }
 
     var body: some View {
@@ -73,80 +96,97 @@ struct ContentView: View {
             .task(id: scenePhase != .background && !inSession) {
                 if scenePhase != .background && !inSession { await ai.watch() }
             }
-            .onChange(of: target == nil && tab == 0) { ai.onDevices = $0 }
-            .onChange(of: target) { if let address = $0 { ai.opened(address) } }
+            .onChange(of: front == nil && page == nil && tab == 0) { ai.onDevices = $0 }
+            .onChange(of: page) { if let address = $0 { ai.opened(address) } }
+            .onChange(of: front) {
+                if let address = $0 { ai.opened(address) }
+                Menus.inSession = $0 != nil
+                UIApplication.shared.isIdleTimerDisabled = $0 != nil
+            }
             .onChange(of: ai.tapped) { tapped in
                 guard tapped else { return }
                 ai.tapped = false
                 if !inSession {
-                    target = nil
+                    page = nil
                     tab = 0
                 }
             }
     }
 
-    @ViewBuilder private var screen: some View {
-        if let target, !inSession {
+    private func defaults(_ address: URL) -> String {
+        SavedComputers.load().first { Address.sameOrigin($0.address, address) }?.defaultsScript ?? ""
+    }
+
+    private var screen: some View {
+        ZStack {
+            under.accessibilityHidden(inSession)
+            ForEach(sessions) { session in
+                viewer(session)
+                    .opacity(session.address == front ? 1 : 0)
+                    .allowsHitTesting(session.address == front)
+                    .accessibilityHidden(session.address != front)
+            }
+        }
+        .persistentSystemOverlays(inSession ? .hidden : .automatic)
+        // The first swipe from an edge stays with the computer on screen.
+        .defersSystemGestures(on: isPad && inSession ? .all : [])
+        // On iPad a dialog is a popover, and the button that opens it is inside the page: use a centred alert.
+        .confirmationDialog("Leave this computer?", isPresented: Binding(get: { leaving && !isPad }, set: { leaving = $0 }),
+                            titleVisibility: .visible) { choices }
+        .alert("Leave this computer?", isPresented: Binding(get: { leaving && isPad }, set: { leaving = $0 })) {
+            choices
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder private var choices: some View {
+        Button("Minimize") { front = nil }
+        Button("Disconnect", role: .destructive) { if let front { close(front) } }
+    }
+
+    private func viewer(_ session: Session) -> some View {
+        Viewer(address: session.address, defaults: defaults(session.address), minimized: session.address != front) { message in
+            problem = message
+            close(session.address)
+        } said: { message in
+            if message == "bar", let index = sessions.firstIndex(where: { $0.id == session.id }) { sessions[index].hasBar = true }
+            if message == "disconnect", front == session.address { leaving = true }
+        }
+        .ignoresSafeArea(.container)
+        .overlay(alignment: .topLeading) {
+            // For pages without a bottom bar: older hosts, or a page that did not load.
+            if !session.hasBar {
+                Button { leaving = true } label: {
+                    // Not .opacity on the button: over the web view its taps then go to the page.
+                    Image("x").opacity(0.5).padding(10).background(.thinMaterial, in: Circle())
+                }
+                .accessibilityLabel("Disconnect")
+                .padding(8)
+            }
+        }
+    }
+
+    @ViewBuilder private var under: some View {
+        if let page {
             // These pages have their own header, so the way back sits above them, not on top.
             VStack(spacing: 0) {
                 HStack {
-                    Button("Done") { self.target = nil }.frame(minWidth: 60, minHeight: 44)
+                    Button("Done") { self.page = nil }.frame(minWidth: 60, minHeight: 44)
                     Spacer()
                 }
                 .padding(.horizontal, 8)
-                Viewer(address: target, defaults: SavedComputers.load().first { Address.sameOrigin($0.address, target) }?.defaultsScript ?? "") { message in
+                Viewer(address: page, defaults: defaults(page)) { message in
                     problem = message
-                    self.target = nil
+                    self.page = nil
                 } said: { _ in }
                     .ignoresSafeArea(.container, edges: .bottom)
             }
             .background(Color.page)
-        } else if let target {
-            Viewer(address: target, defaults: SavedComputers.load().first { Address.sameOrigin($0.address, target) }?.defaultsScript ?? "") { message in
-                problem = message
-                self.target = nil
-            } said: { message in
-                if message == "bar" { pageHasBar = true }
-                if message == "disconnect" { leaving = true }
-            }
-            .ignoresSafeArea(.container)
-            .overlay(alignment: .topLeading) {
-                // For pages without a bottom bar: older hosts, or a page that did not load.
-                if !pageHasBar {
-                    Button { leaving = true } label: {
-                        // Not .opacity on the button: over the web view its taps then go to the page.
-                        Image("x").opacity(0.5).padding(10).background(.thinMaterial, in: Circle())
-                    }
-                    .accessibilityLabel("Disconnect")
-                    .padding(8)
-                }
-            }
-            // On iPad a dialog is a popover, and the button that opens it is inside the page: use a centred alert.
-            .confirmationDialog("Disconnect from this computer?", isPresented: Binding(get: { leaving && !isPad }, set: { leaving = $0 }),
-                                titleVisibility: .visible) {
-                Button("Disconnect", role: .destructive) { self.target = nil }
-            }
-            .alert("Disconnect from this computer?", isPresented: Binding(get: { leaving && isPad }, set: { leaving = $0 })) {
-                Button("Cancel", role: .cancel) {}
-                Button("Disconnect", role: .destructive) { self.target = nil }
-            }
-            .persistentSystemOverlays(.hidden)
-            // The first swipe from an edge stays with the computer on screen.
-            .defersSystemGestures(on: isPad ? .all : [])
-            .onAppear {
-                pageHasBar = false
-                Menus.inSession = true
-                UIApplication.shared.isIdleTimerDisabled = true
-            }
-            .onDisappear {
-                Menus.inSession = false
-                UIApplication.shared.isIdleTimerDisabled = false
-            }
         } else {
             TabView(selection: $tab) {
-                Home(ai: ai, problem: $problem) { target = $0 }
+                Home(ai: ai, problem: $problem, connected: sessions.map(\.address), close: close, open: open)
                     .tabItem { Label("Devices", image: "monitor") }.tag(0)
-                SettingsTab { target = $0 }
+                SettingsTab(open: open)
                     .tabItem { Label("Settings", image: "settings") }.tag(1)
             }
         }
@@ -327,6 +367,9 @@ struct Home: View {
     @ObservedObject var ai: AIWatch
     @Binding var problem: String?
     @Environment(\.horizontalSizeClass) private var width
+    /// The minimized sessions.
+    let connected: [URL]
+    let close: (URL) -> Void
     let open: (URL) -> Void
 
     @State private var text = ""
@@ -339,6 +382,7 @@ struct Home: View {
     /// A computer with a waiting AI shows also when the filter would hide it.
     private var shown: [Computer] { favoritesOnly ? computers.filter { $0.favorite || ai.requests[$0.id] != nil } : computers }
     private var wide: Bool { isPad && width == .regular }
+    private func session(_ computer: Computer) -> URL? { connected.first { Address.sameOrigin($0, computer.address) } }
 
     var body: some View {
         NavigationStack {
@@ -360,6 +404,8 @@ struct Home: View {
                 }
             }
             .refreshable { await check() }
+            // The settings tab may have changed a computer.
+            .onAppear { computers = SavedComputers.load() }
             .task { await check() }
             .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField("Name", text: $newName)
@@ -481,9 +527,9 @@ struct Home: View {
                         Text(computer.place).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 0)
-                    Text(online.contains(computer.id) ? "Online" : "Offline")
+                    Text(session(computer) != nil ? "Connected" : online.contains(computer.id) ? "Online" : "Offline")
                         .font(.subheadline)
-                        .foregroundStyle(online.contains(computer.id) ? .primary : .secondary)
+                        .foregroundStyle(session(computer) != nil || online.contains(computer.id) ? .primary : .secondary)
                 }
                 .contentShape(Rectangle())
             }
@@ -495,7 +541,10 @@ struct Home: View {
     }
 
     @ViewBuilder private func actions(_ computer: Computer) -> some View {
-        Button { connect(to: computer.address) } label: { Label("Connect", image: "play") }
+        Button { connect(to: computer.address) } label: { Label(session(computer) == nil ? "Connect" : "Open", image: "play") }
+        if let address = session(computer) {
+            Button { close(address) } label: { Label("Disconnect", image: "x") }
+        }
         Button {
             newName = computer.name
             renaming = computer
@@ -504,6 +553,7 @@ struct Home: View {
             Label(computer.favorite ? "Remove from favorites" : "Add to favorites", image: computer.favorite ? "star-off" : "star")
         }
         Button(role: .destructive) {
+            if let address = session(computer) { close(address) }
             computers.removeAll { $0.id == computer.id }
             SavedComputers.save(computers)
         } label: { Label("Delete", image: "trash") }
@@ -520,6 +570,7 @@ struct Home: View {
             problem = "Enter an http or https address."
             return
         }
+        text = ""
         connect(to: url)
     }
 

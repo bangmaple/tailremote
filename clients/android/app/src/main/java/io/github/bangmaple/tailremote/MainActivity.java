@@ -81,7 +81,10 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
                     + "writeText:async(t)=>TailRemoteApp.writeText(String(t))}});";
 
     private FrameLayout root;
-    private WebView web;
+    /** The page on screen. The bridge reads it on its own thread. */
+    private volatile WebView web;
+    /** Computers that stay connected behind the list: origin to its page. */
+    private final java.util.Map<String, WebView> minimized = new java.util.LinkedHashMap<>();
     private View fullscreen;
     private WebChromeClient.CustomViewCallback fullscreenDone;
     private ValueCallback<Uri[]> filesDone;
@@ -194,9 +197,25 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     private void askToLeave() {
         new AlertDialog.Builder(this)
                 .setMessage(R.string.leave)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok, (d, w) -> showAddress())
+                .setNeutralButton(android.R.string.cancel, null)
+                .setNegativeButton(R.string.disconnect, (d, w) -> showAddress())
+                .setPositiveButton(R.string.minimize, (d, w) -> minimize())
                 .show();
+    }
+
+    /** Keeps the page and its connection, but out of sight. */
+    private void minimize() {
+        if (web == null) return;
+        leaveFullscreen();
+        root.removeView(web);
+        tellMinimized(web, true);
+        minimized.put(Address.origin(address), web);
+        web = null;
+        showAddress();
+    }
+
+    private static void tellMinimized(WebView page, boolean on) {
+        page.evaluateJavascript("window.dispatchEvent(new CustomEvent('tailremote-minimized', { detail: " + on + " }))", null);
     }
 
     private void showAddress() {
@@ -501,7 +520,12 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
             name.setContentDescription(computer.name + ", " + getString(R.string.favorite));
         }
         TextView state = new TextView(this);
+        boolean connected = minimized.containsKey(Address.origin(computer.address));
         showState(state, false);
+        if (connected) {
+            state.setText(R.string.connected);
+            state.setTextColor(INK);
+        }
         TextView place = new TextView(this);
         place.setText(computer.place());
         place.setTextColor(FAINT);
@@ -538,7 +562,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         String origin = Address.origin(computer.address);
         new Thread(() -> {
             boolean online = answers(origin);
-            runOnUiThread(() -> showState(state, online));
+            if (!connected) runOnUiThread(() -> showState(state, online));
         }).start();
         LinearLayout whole = new LinearLayout(this);
         whole.setOrientation(LinearLayout.VERTICAL);
@@ -708,8 +732,14 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
 
     private void showMenu(View anchor, Computers.Computer computer, Runnable changed) {
         PopupMenu menu = new PopupMenu(this, anchor);
-        menu.getMenu().add(R.string.connect).setOnMenuItemClickListener(item -> {
+        String origin = Address.origin(computer.address);
+        menu.getMenu().add(minimized.containsKey(origin) ? R.string.open : R.string.connect).setOnMenuItemClickListener(item -> {
             connect(computer.address);
+            return true;
+        });
+        if (minimized.containsKey(origin)) menu.getMenu().add(R.string.disconnect).setOnMenuItemClickListener(item -> {
+            minimized.remove(origin).destroy();
+            changed.run();
             return true;
         });
         menu.getMenu().add(R.string.rename).setOnMenuItemClickListener(item -> {
@@ -736,6 +766,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
             return true;
         });
         menu.getMenu().add(R.string.delete).setOnMenuItemClickListener(item -> {
+            if (minimized.containsKey(origin)) minimized.remove(origin).destroy();
             List<Computers.Computer> all = loadComputers();
             all.removeIf(other -> other.address.equals(computer.address));
             saveComputers(all);
@@ -795,14 +826,25 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         devices = null;
         root.removeAllViews();
         address = target;
+        WebView kept = isHostPage(target) ? null : minimized.remove(Address.origin(target));
+        if (kept != null) {
+            web = kept;
+            defaults = "";
+            root.addView(web, new FrameLayout.LayoutParams(-1, -1));
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            tellMinimized(web, false);
+            web.requestFocus();
+            return;
+        }
         web = new WebView(this);
+        web.setTag(target);
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
-        web.addJavascriptInterface(new Bridge(), "TailRemoteApp");
+        web.addJavascriptInterface(new Bridge(web), "TailRemoteApp");
         web.setWebViewClient(new Pages());
         web.setWebChromeClient(new Chrome());
         web.setDownloadListener((url, agent, disposition, type, size) -> download(url, disposition, type));
@@ -826,6 +868,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     @Override
     protected void onDestroy() {
         closeWeb();
+        minimized.values().forEach(WebView::destroy);
         ai.close();
         super.onDestroy();
     }
@@ -901,17 +944,25 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         mediaRequest = null;
     }
 
+    /** A minimized page gets nothing. */
     private final class Bridge {
+        private final WebView page;
+
+        Bridge(WebView page) {
+            this.page = page;
+        }
+
         /** The close button of the page's bottom bar. */
         @JavascriptInterface
         public void disconnect() {
             runOnUiThread(() -> {
-                if (web != null) askToLeave();
+                if (web == page) askToLeave();
             });
         }
 
         @JavascriptInterface
         public String readText() {
+            if (web != page) return "";
             ClipData clip = getSystemService(ClipboardManager.class).getPrimaryClip();
             if (clip == null || clip.getItemCount() == 0) return "";
             CharSequence text = clip.getItemAt(0).coerceToText(MainActivity.this);
@@ -920,6 +971,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
 
         @JavascriptInterface
         public void writeText(String text) {
+            if (web != page) return;
             getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("TailRemote", text));
         }
     }
@@ -929,7 +981,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri url = request.getUrl();
             // Only the host may run in here, because the page can use the clipboard bridge.
-            if (Address.sameOrigin(address, url.toString())) return false;
+            if (Address.sameOrigin((String) view.getTag(), url.toString())) return false;
             String scheme = url.getScheme();
             if (request.isForMainFrame() && request.hasGesture() && ("http".equals(scheme) || "https".equals(scheme))) {
                 try {
@@ -945,7 +997,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         // including form posts and frames, which shouldOverrideUrlLoading does not see.
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-            if (Address.sameOrigin(address, request.getUrl().toString())) return null;
+            if (Address.sameOrigin((String) view.getTag(), request.getUrl().toString())) return null;
             return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
         }
 
@@ -958,6 +1010,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         @Override
         public void onPageFinished(WebView view, String url) {
             view.evaluateJavascript(CLIPBOARD_SHIM, null);
+            if (view != web) tellMinimized(view, true);
         }
 
         @Override
@@ -977,7 +1030,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
 
         @Override
         public void onPermissionRequest(PermissionRequest request) {
-            if (!Address.sameOrigin(address, request.getOrigin().toString())) {
+            if (web == null || !Address.sameOrigin(address, request.getOrigin().toString())) {
                 request.deny();
                 return;
             }
@@ -1000,6 +1053,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
 
         @Override
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> done, FileChooserParams params) {
+            if (view != web) return false;
             if (filesDone != null) filesDone.onReceiveValue(null);
             filesDone = done;
             Intent pick = params.createIntent();
@@ -1015,7 +1069,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
 
         @Override
         public void onShowCustomView(View view, CustomViewCallback done) {
-            if (fullscreen != null) {
+            if (fullscreen != null || web == null) {
                 done.onCustomViewHidden();
                 return;
             }
