@@ -51,4 +51,10 @@
     <string name="optimize">Optimize for</string>
     <string name="game">Games</string>
     <string name="desktop">Desktop work</string>
+    <string name="ai_channel">AI questions</string>
+    <string name="ai_wants">%1$s wants to control this computer</string>
+    <string name="ai_asks">%1$s asks: %2$s</string>
+    <string name="allow">Allow</string>
+    <string name="deny">Deny</string>
+    <string name="answer_failed">Could not answer. Try again.</string>
 </resources>
