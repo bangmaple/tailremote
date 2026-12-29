@@ -114,6 +114,17 @@ void Session::closeSession() {
     input_.close();
 }
 
+void Session::setSoundAllowed(bool allowed) {
+    if (soundAllowed_.exchange(allowed, std::memory_order_acq_rel) == allowed) return;
+    std::lock_guard lock(negotiation_);
+    if (transport_) syncAudioLocked(audioWanted_);
+}
+
+void Session::setVideoHeld(bool held) {
+    if (videoHeld_.exchange(held, std::memory_order_acq_rel) && !held)
+        stats->forceKeyFrame.store(true, std::memory_order_release);
+}
+
 void Session::onConnectedCb(void* ud) {
     auto* self = static_cast<Session*>(ud);
     tailrtc_set_media_clock(self->transport_, mediaNowNs());
@@ -163,7 +174,12 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) 
     auto* self = static_cast<Session*>(ud);
     if (!data || len == 0 || self->closed_.load(std::memory_order_acquire)) return;
     self->peerEventCount_.fetch_add(1, std::memory_order_relaxed);
-    if (data[0] >= 0x01 && data[0] <= 0x09) {
+    const bool isFrame = (data[0] >= 0x01 && data[0] <= 0x09) || data[0] == 0x24;
+    const bool isInput = isFrame ||
+                         std::string_view(reinterpret_cast<const char*>(data), len) == "sas";
+    if (isInput && self->input_.blocked()) return; // dropped input is not a person at work
+    if (isInput && self->inputFilter_ && !self->inputFilter_(data, len, self->input_.buttonHeld())) return;
+    if (isFrame) {
         self->input_.receiveBinary(data, len);
         if (self->textFocus_ &&
             ((len == 11 && data[0] == 0x03 && data[2] == 0) ||
@@ -217,7 +233,7 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
     auto pipeline = std::make_unique<VideoPipeline>(
         display_, stats, codec, h264Profile, fitPolicy, initialRate,
         [this](const EncodedPacket& p, uint32_t rtpTs90k) {
-            if (closed_.load(std::memory_order_acquire) ||
+            if (closed_.load(std::memory_order_acquire) || videoHeld_.load(std::memory_order_acquire) ||
                 !connected_.load(std::memory_order_acquire) || !transport_ || !p.data || p.size == 0) return;
             tailrtc_video_frame_t vf{};
             vf.codec = negotiatedCodec_;
@@ -253,7 +269,8 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
 }
 
 void Session::syncAudioLocked(bool wantAudio) {
-    if (wantAudio) {
+    audioWanted_ = wantAudio;
+    if (wantAudio && soundAllowed_.load(std::memory_order_acquire)) {
         if (!loopback_.running()) {
             loopback_.start([this](const uint8_t* opusData, size_t len, uint32_t rtpTs48k) {
                 if (closed_.load(std::memory_order_acquire) ||

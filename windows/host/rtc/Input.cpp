@@ -246,11 +246,16 @@ void Input::receiveBinary(const uint8_t* data, size_t len) {
     if (!data || len == 0) return;
     const uint8_t tag = data[0];
     std::lock_guard lock(mutex_);
-    if (closed_) return;
+    if (closed_ || blocked_) return;
     if (!sink_ && syncDesktop()) {
         stylus_.notifyDesktopChanged();
     }
     switch (tag) {
+    case 0x24: {
+        GamepadFrame frame;
+        if (decodeGamepadFrame(data, len, frame)) gamepads_.apply(frame);
+        return;
+    }
     case 0x01: { // mousemove: type(u8=1), mods(u8), x(u16), y(u16), seq(u32)
         if (len != 10) return;
         const uint16_t xRaw = readLE16(data + 2);
@@ -378,6 +383,18 @@ void Input::releaseLocked() {
     magnifyActive_ = false;
     magnifyAccum_ = 0.0;
 }
+void Input::setBlocked(bool blocked) {
+    std::lock_guard lock(mutex_);
+    if (blocked && !blocked_) {
+        releaseLocked();
+        gamepads_.releaseAll();
+    }
+    blocked_ = blocked;
+}
+bool Input::blocked() const {
+    std::lock_guard lock(mutex_);
+    return blocked_;
+}
 void Input::release() {
     std::lock_guard lock(mutex_);
     releaseLocked();
@@ -386,5 +403,6 @@ void Input::close() {
     std::lock_guard lock(mutex_);
     closed_ = true;
     releaseLocked();
+    gamepads_.releaseAll();
 }
 }

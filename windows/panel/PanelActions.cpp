@@ -3,6 +3,7 @@
 #include "WinFs.h"
 
 namespace panel_ui {
+static bool aiStopPending = false;
 namespace {
 std::wstring toLowerCopy(std::wstring_view s) {
     std::wstring out(s);
@@ -180,9 +181,10 @@ void refresh() {
     busy = true;
     auto change = pending;
     pending.reset();
+    const bool stopAi = std::exchange(aiStopPending, false);
     HWND owner = window;
-    std::thread([owner, change] {
-        auto result = std::make_unique<Snapshot>(fetch(change));
+    std::thread([owner, change, stopAi] {
+        auto result = std::make_unique<Snapshot>(fetch(change, stopAi));
         if (PostMessageW(owner, fetched, change.has_value(), (LPARAM)result.get()))
             result.release();
     }).detach();
@@ -608,6 +610,10 @@ void activate(int id) {
         return;
     }
     case Copy: copy(); return;
+    case AiStop:
+        aiStopPending = true;
+        refresh();
+        return;
     }
 }
 

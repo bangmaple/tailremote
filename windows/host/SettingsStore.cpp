@@ -427,6 +427,8 @@ bool restoreServiceUserAccess() {
     return RegDeleteKeyW(HKEY_LOCAL_MACHINE, kServiceUserKey) == ERROR_SUCCESS;
 }
 
+std::wstring directory() { return fs::parentPath(resolveSettingsPath()); }
+
 JsonDoc read() {
     std::lock_guard lock(gSettingsMutex);
     auto path = resolveSettingsPath();

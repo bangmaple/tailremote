@@ -643,6 +643,7 @@ MutJsonVal& MutJsonVal::set(const char* key, std::unique_ptr<detail::JsonNode> v
     }
     return *this;
 }
+MutJsonVal& MutJsonVal::setNull(const char* key) { return set(key, detail::JsonNode::makeNull()); }
 MutJsonVal& MutJsonVal::set(const char* key, bool v) { return set(key, detail::JsonNode::makeBool(v)); }
 MutJsonVal& MutJsonVal::set(const char* key, int v) { return set(key, detail::JsonNode::makeInt(v)); }
 MutJsonVal& MutJsonVal::set(const char* key, uint16_t v) { return set(key, detail::JsonNode::makeUint(v)); }

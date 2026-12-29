@@ -144,7 +144,9 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         if (!offer.isObject()) return replyError(res, "Expected an offer object", 400);
         std::string parseErr;
         int fps = 60, cap = 50000000;
-        if (!parseFrameRate(offer["fps"], fps, &parseErr) || !parseBitrateLimit(offer, cap, &parseErr))
+        const bool aiFps = offer.contains("agent") && offer["fps"].isInt() && offer["fps"].i64() == 10;
+        if (aiFps) fps = 10;
+        if ((!aiFps && !parseFrameRate(offer["fps"], fps, &parseErr)) || !parseBitrateLimit(offer, cap, &parseErr))
             return replyError(res, parseErr, 400);
 
         std::string dns, key, idErr;
@@ -154,6 +156,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         if (!offer["displayID"].isString()) return replyError(res, "Missing displayID", 400);
         const auto displayID = offer.str("displayID");
         const bool showCursor = offer.boolean("showCursor", false);
+        std::string agent;
+        const bool isAi = offer.contains("agent");
         std::string clientId;
         if (offer["clientId"].isString()) {
             clientId = offer.str("clientId");
@@ -166,6 +170,24 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 if (clientId.size() > 64) clientId.resize(64);
             }
         }
+        if (isAi) {
+            if (!offer["agent"].isString() || !AiControl::cleanText(offer.str("agent"), 64, false, agent))
+                return replyError(res, "Invalid agent name", 400);
+            if (!clientId.starts_with("ai-")) return replyError(res, "An AI client id must start with ai-", 400);
+        }
+        // Under `mutex`: why an AI offer cannot be taken now.
+        auto aiRefusal = [&]() -> std::pair<int, const char*> {
+            if (!isAi) return {0, nullptr};
+            if (state.ai.mode() == "off") return {403, "AI control is turned off on this computer."};
+            size_t others = 0;
+            for (const auto& [sid, active] : sessions) {
+                if (sid == key || (active.ai && active.clientId == clientId)) continue;
+                if (active.ai) return {409, "Another AI is using this computer."};
+                ++others;
+            }
+            if (others >= 8) return {409, "Too many devices are connected."};
+            return {0, nullptr};
+        };
         auto survivingSessions = [&]() -> size_t {
             if (clientId.empty()) return sessions.size();
             size_t count = 0;
@@ -177,7 +199,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         Display targetDisplay{};
         {
             std::lock_guard lock(mutex);
-            if (survivingSessions() >= 8) return replyError(res, "Host session limit reached", 429);
+            if (const auto [status, why] = aiRefusal(); status) return replyError(res, why, status);
+            if (!isAi && survivingSessions() >= 8) return replyError(res, "Host session limit reached", 429);
             if (isDirect) {
                 if (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token)) {
                     return replyError(res, "Authentication required.", 401);
@@ -203,18 +226,25 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         if (!session->valid()) {
             return replyError(res, "TailRTC initialization failed", 400);
         }
+        installInputFilter(state, *session, key, isAi);
+        const auto device = deviceKey(isDirect, owner);
+        session->setSoundAllowed(!state.devices.blocked(device, "sound"));
+        if (state.devices.blocked(device, "input")) session->setInputBlocked(true);
         int rejectStatus = 0;
         const char* rejectMsg = nullptr;
         {
             std::lock_guard lock(mutex);
-            if (survivingSessions() >= 8) {
+            if (const auto [status, why] = aiRefusal(); status) {
+                rejectStatus = status;
+                rejectMsg = why;
+            } else if (!isAi && survivingSessions() >= 8) {
                 rejectStatus = 429;
                 rejectMsg = "Host session limit reached";
             } else if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token))) {
                 rejectStatus = 401;
                 rejectMsg = "Authentication required.";
             } else {
-                sessions.emplace(key, Active{owner, clientId, hostIPs, isDirect, session});
+                sessions.emplace(key, Active{owner, clientId, hostIPs, isDirect, session, isAi});
                 idleSince.reset();
             }
         }
@@ -263,7 +293,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         const bool hdr = offer.boolean("hdr", false);
         std::string sdp, ansErr;
-        if (!session->answer(offer.str("sdp"), hostIPs, offer.boolean("audio",false), sdp, ansErr,
+        if (!session->answer(offer.str("sdp"), hostIPs, !isAi && offer.boolean("audio",false), sdp, ansErr,
                              codec, preferred, isDirect, hevcLevel, maxWidth, maxHeight, hdr)) {
             return failOffer(ansErr.empty() ? "Session offer failed" : ansErr);
         }
@@ -277,9 +307,16 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             if (sessions.find(key) == sessions.end()) {
                 return replyError(res, isDirect ? "Authentication required." : "Session closed", isDirect ? 401 : 404);
             }
+            if (isAi && state.ai.mode() == "off") {
+                sessions.erase(key);
+                return replyError(res, "AI control is turned off on this computer.", 403);
+            }
             if (!clientId.empty()) {
+                // An AI replaces only its own session; people and the AI never displace each other.
                 for (auto it = sessions.begin(); it != sessions.end(); ) {
-                    if (it->first != key && it->second.clientId != clientId) {
+                    const bool replaced = isAi ? it->second.ai
+                                               : !it->second.ai && it->second.clientId != clientId;
+                    if (it->first != key && replaced) {
                         displaced.push_back(std::move(it->second.session));
                         it = sessions.erase(it);
                     } else {
@@ -287,7 +324,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                     }
                 }
             }
+            if (isAi) state.ai.start(key, agent, isDirect ? std::string("direct") : owner);
         }
+        seeDevice(state, device);
+        syncSessions(state);
         if (!displaced.empty()) {
             const std::string msg = "session-replaced";
             for (const auto& s : displaced) s->sendMessage(msg);
@@ -303,12 +343,14 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         std::vector<std::string> hostIPs;
         std::string networkPath;
         bool sessDirect = false;
+        bool sessAi = false;
         {
             std::lock_guard lock(mutex);
             auto i = sessions.find(r.segment);
             if (i == sessions.end() || i->second.owner != ownerOf(r)) return replyError(res, "Session closed", 404);
             session = i->second.session;
             sessDirect = i->second.direct;
+            sessAi = i->second.ai;
             if (!i->second.hostIPs.empty()) {
                 hostIPs = i->second.hostIPs;
             } else if (!sessDirect) {
@@ -362,7 +404,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
             if (!bodyDoc["sdp"].isString()) return replyError(res, "Missing sdp", 400);
             std::string sdp, ansErr;
-            if (!session->answer(bodyDoc.root().str("sdp"), hostIPs, true, sdp, ansErr, "", "", sessDirect)) {
+            if (!session->answer(bodyDoc.root().str("sdp"), hostIPs, !sessAi, sdp, ansErr, "", "", sessDirect)) {
                 return replyError(res, ansErr, 400);
             }
             auto outDoc = MutJsonDoc::object();
@@ -387,6 +429,12 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         if (!networkPath.empty()) doc.root().set("networkPath", networkPath);
         reply(res, doc);
     };
+    // What this device may not do (Devices page), checked on every use so a change works at once.
+    auto may = [&state, ownerOf, isDirect](const Req& r, Res& res, const char* what) {
+        if (!state.devices.blocked(deviceKey(isDirect, ownerOf(r)), what)) return true;
+        replyError(res, "Turned off for this device on the host.", 403);
+        return false;
+    };
     auto handleDropTarget = [&transfer](double normX, double normY, const std::string& displayId, Res& res) {
         if (!std::isfinite(normX) || !std::isfinite(normY)) {
             return replyError(res, "Supply finite x and y coordinates.", 400);
@@ -403,7 +451,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         if (!probed.path.empty()) doc.root().set("path", probed.path);
         reply(res, doc);
     };
-    srv.Get("/api/drop-target", [handleDropTarget](const Req& r, Res& res){
+    srv.Get("/api/drop-target", [handleDropTarget, may](const Req& r, Res& res){
+        if (!may(r, res, "files")) return;
         double normX = 0.0, normY = 0.0;
         if (!parseFiniteDouble(r.get_param_value("x"), normX) ||
             !parseFiniteDouble(r.get_param_value("y"), normY)) {
@@ -411,7 +460,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         handleDropTarget(normX, normY, r.get_param_value("display"), res);
     });
-    srv.Post("/api/drop-target", [handleDropTarget](const Req& r, Res& res){
+    srv.Post("/api/drop-target", [handleDropTarget, may](const Req& r, Res& res){
+        if (!may(r, res, "files")) return;
         auto bodyDoc = parseBody(r.body);
         if (!bodyDoc || !bodyDoc.root().isObject()) return replyError(res, "Invalid JSON body", 400);
         auto body = bodyDoc.root();
@@ -421,12 +471,14 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         const std::string displayId = body["display"].isString() ? body.str("display") : "";
         handleDropTarget(body.num("x"), body.num("y"), displayId, res);
     });
-    srv.Get("/api/clipboard", [&](const Req&, Res& res){
+    srv.Get("/api/clipboard", [&, may](const Req& r, Res& res){
+        if (!may(r, res, "clipboard")) return;
         auto doc = MutJsonDoc::object();
         doc.root().set("text", transfer.clipboardText());
         reply(res, doc);
     });
-    srv.Post("/api/clipboard", [&](const Req& r, Res& res){
+    srv.Post("/api/clipboard", [&, may](const Req& r, Res& res){
+        if (!may(r, res, "clipboard")) return;
         auto bodyDoc = parseBody(r.body);
         if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
         auto body = bodyDoc.root();
@@ -447,6 +499,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             return;
         }
         if (body["files"].isArray()) {
+            if (!may(r, res, "files")) return;
             std::vector<std::string> files;
             body["files"].forEachArray([&](JsonVal item) {
                 if (item.isString()) files.push_back(item.str());
@@ -458,7 +511,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 const double normY = body.num("y");
                 const std::string displayId = body["display"].isString() ? body.str("display") : "";
                 bool pasted = false;
-                if (std::isfinite(normX) && std::isfinite(normY)) {
+                if (std::isfinite(normX) && std::isfinite(normY) &&
+                    !state.devices.blocked(deviceKey(isDirect, ownerOf(r)), "input")) {
                     pasted = pasteAtDropPoint(normX, normY, resolveDisplayBounds(displayId));
                 }
                 auto doc = MutJsonDoc::object();
@@ -471,7 +525,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         return replyError(res, "Expected clipboard text, html, or files", 400);
     });
-    srv.Post("/api/files/upload", [&](const Req& r, Res& res, const http::ContentReader& reader){
+    srv.Post("/api/files/upload", [&, may](const Req& r, Res& res, const http::ContentReader& reader){
+        if (!may(r, res, "files")) return;
         std::string filename = r.get_header_value("X-Filename");
         if (filename.empty()) filename = "file";
         std::string relativePath = r.get_header_value("X-Relative-Path");
@@ -481,6 +536,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         std::string destination = r.get_header_value("X-Destination");
         for (auto& c : destination) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         if (destination != "desktop" && destination != "clipboard" && destination != "folder") destination = "downloads";
+        if (destination == "clipboard" && !may(r, res, "clipboard")) return;
         std::string destinationPath = r.get_header_value("X-Destination-Path");
         Transfer::UploadFile upload;
         std::string uploadErr;
@@ -547,7 +603,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                   .set("size", bytes);
         reply(res, doc);
     });
-    srv.Get("/api/files/download", [&](const Req& r, Res& res){
+    srv.Get("/api/files/download", [&, may](const Req& r, Res& res){
+        if (!may(r, res, "files")) return;
         auto token = r.get_param_value("token");
         auto opened = token.empty() ? std::nullopt : transfer.openDownload(token);
         if (!opened) return replyError(res, "File is no longer available.", 404);
@@ -569,7 +626,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         res.set_header("Content-Disposition", "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" + encoded);
     });
     // Browsing for the native client. The custom header makes a browser ask first, which other sites fail.
-    srv.Get("/api/files/list", [&](const Req& r, Res& res) {
+    srv.Get("/api/files/list", [&, may](const Req& r, Res& res) {
+        if (!may(r, res, "files")) return;
         if (r.get_header_value("X-TailRemote").empty()) return replyError(res, "Native client only.", 403);
         auto folder = transfer.listFolder(r.get_param_value("path"));
         if (!folder) return replyError(res, "Cannot open that folder.", 404);
@@ -585,7 +643,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         reply(res, doc);
     });
-    srv.Get("/api/files/get", [&](const Req& r, Res& res) {
+    srv.Get("/api/files/get", [&, may](const Req& r, Res& res) {
+        if (!may(r, res, "files")) return;
         if (r.get_header_value("X-TailRemote").empty()) return replyError(res, "Native client only.", 403);
         auto opened = transfer.openFile(r.get_param_value("path"));
         if (!opened) return replyError(res, "Cannot open that file.", 404);

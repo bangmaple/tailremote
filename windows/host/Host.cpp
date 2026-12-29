@@ -113,6 +113,13 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         if (!state.directCfg.token.empty()) saveDirectConfig(state.directCfg);
     }
     state.restorePending = state.physicalModes;
+    if (!test) {
+        state.ai.setLogPath(fs::join(settings::directory(), L"ai-log.jsonl"));
+        state.ai.setMode(settings::read().root().str("aiControl", "off"));
+        state.devices.load(settings::read().root()["devices"]);
+    } else if (!localKeyOverride.empty()) {
+        state.ai.setLogPath(fs::join(fs::parentPath(localKeyOverride), L"ai-log.jsonl"));
+    }
 
     http::Server server;
     if (!server.wsaOk()) {
@@ -506,6 +513,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         bool powerActive = false;
         while (!stop.stop_requested() && !quitting) {
             Sleep(200);
+            syncSessions(state);
             bool hasSessions = false;
             if (++ticks % 5 == 0) {
                 std::vector<std::shared_ptr<Session>> expired;
@@ -588,7 +596,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     {
                         std::lock_guard lock(mutex);
                         targets.reserve(sessions.size());
-                        for (const auto& [k, active] : sessions) targets.push_back(active.session);
+                        for (const auto& [k, active] : sessions) if (!active.ai && !state.devices.blocked(deviceKey(active.direct, active.owner), "clipboard")) targets.push_back(active.session);
                     }
                     for (const auto& s : targets) s->sendBinary(*event);
                 }

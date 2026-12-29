@@ -17,6 +17,7 @@ std::string loadOrCreateDeviceId();
 
 // Thread-safe read of %LOCALAPPDATA%\TailRemote\settings.json (returns {} on missing/corrupt).
 JsonDoc read();
+std::wstring directory();
 bool preserveServiceUser();
 bool restoreServiceUserAccess();
 

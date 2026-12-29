@@ -141,6 +141,15 @@ enum class Key {
     AiDirectFailed,
     AiTailscaleFailed,
 
+    // AI control
+    AiControlFmt, // "AI control: {mode}"
+    AiModeOff,
+    AiModeAsk,
+    AiModeOn,
+    AiSessionFmt, // "AI: {name}, {state}"
+    AiStop,
+    AiStartedFmt, // "{name} started controlling this computer."
+
     Count
 };
 

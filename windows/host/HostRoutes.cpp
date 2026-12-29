@@ -1,5 +1,6 @@
 #include "HostInternal.h"
 #include "DisplayModes.h"
+#include "input/Gamepad.h"
 #include "input/Stylus.h"
 #include "media/DesktopSync.h"
 #include "Service.h"
@@ -195,6 +196,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                .set("subnet", iface.subnet);
         }
     };
+    registerDeviceRoutes(srv, isDirect, state);
+    registerAiRoutes(srv, isDirect, state);
     srv.Get("/api/device", [&, ownerOf, isDirect, writeLanList](const Req& r, Res& res){
         const std::string caller = ownerOf(r);
         bool viewing = false;
@@ -292,7 +295,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                .set("url", netAuthority.empty() ? std::string() : "https://" + netAuthority)
                .set("screenRecording", !outputs.empty())
                .set("accessibility", true)
-               .set("stylus", stylusSupported());
+               .set("aiControl", state.ai.mode())
+               .set("stylus", stylusSupported())
+               .set("gamepad", Gamepads::available());
         auto codecs = payload.addArr("codecs");
         if (rtc.hevcSupported()) codecs.push("H265");
         codecs.push("H264");

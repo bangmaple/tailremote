@@ -401,6 +401,7 @@ bool Server::staticFile(const std::string& path, Response& res) const {
     View rest(path);
     rest.remove_prefix(1);
     if (rest.empty()) rest = "index.html";
+    else if (rest == "settings" || rest == "settings/") rest = "settings/index.html";
     std::wstring file = root;
     while (!rest.empty()) {
         auto part = take(rest, '/');
@@ -424,7 +425,7 @@ bool Server::staticFile(const std::string& path, Response& res) const {
         else { ext.clear(); break; }
     }
     static const Fields types{{".html","text/html"},{".js","text/javascript"},{".css","text/css"},
-                              {".webp","image/webp"},{".png","image/png"},{".svg","image/svg+xml"}};
+                              {".webp","image/webp"},{".png","image/png"},{".svg","image/svg+xml"},{".woff2","font/woff2"}};
     auto it = types.find(lower(ext));
     return res.file(file, it == types.end() ? "application/octet-stream" : it->second);
 }

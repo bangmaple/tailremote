@@ -43,6 +43,8 @@ struct Snapshot {
     std::string updateCurrent, updateAvailable, updateNotes;
     double updateProgress = 0.0;
     std::vector<std::string> controllingPeerIds;
+    std::wstring aiName;
+    std::string aiMode, aiState;
 };
 inline uint16_t apiPort() {
     static const uint16_t cached = []() -> uint16_t {
@@ -62,7 +64,7 @@ inline bool isIsolated() {
     return apiPort() != 17581;
 }
 inline std::wstring originHeader() {
-    std::wstring hdr = L"Origin: http://127.0.0.1:" + std::to_wstring(apiPort()) + L"\r\n";
+    std::wstring hdr = L"Origin: http://127.0.0.1:" + std::to_wstring(apiPort()) + L"\r\nX-TailRemote: 1\r\n";
     if (const std::string localKey = tv::settings::readLocalKey(); !localKey.empty()) {
         hdr += tv::settings::kLocalKeyHeaderW;
         hdr += L": ";
@@ -116,7 +118,7 @@ inline tv::JsonDoc request(const tv::http::Connection &connection, const wchar_t
     if (!doc) return fail("invalid response");
     return doc;
 }
-inline Snapshot fetch(std::optional<bool> setting) {
+inline Snapshot fetch(std::optional<bool> setting, bool stopAi = false) {
     Snapshot s;
     s.writeFailed = setting.has_value();
     s.remoteUnlock = serviceInstalled();
@@ -129,10 +131,21 @@ inline Snapshot fetch(std::optional<bool> setting) {
         if (request(conn, L"/api/settings", body.dump()))
             s.writeFailed = false;
     }
+    if (stopAi)
+        request(conn, L"/api/ai", "{\"do\":\"stop\"}");
     auto statusDoc = request(conn, L"/api/status");
     if (!statusDoc)
         return s;
     auto status = statusDoc.root();
+    s.aiMode = status.str("aiControl");
+    if (!s.aiMode.empty()) {
+        if (auto aiDoc = request(conn, L"/api/ai")) {
+            if (auto run = aiDoc.root()["session"]; run.isObject()) {
+                s.aiName = wide(run.str("name"));
+                s.aiState = run.str("state");
+            }
+        }
+    }
     s.skippedUpdateVersion = status.str("skippedUpdateVersion");
     s.name = wide(status.str("name"));
     if (auto dt = status.str("deviceType"); !dt.empty()) s.deviceType = std::move(dt);
