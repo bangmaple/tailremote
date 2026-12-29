@@ -512,7 +512,9 @@ export function inputSender(channel, mouseChannel) {
       return true;
     }
     if (channel.readyState !== 'open') return false;
-    if (event.type === 'wheel') {
+    if (event.type === 'gamepad') {
+      channel.send(event.data);
+    } else if (event.type === 'wheel') {
       flushMoveReliable();
       if (
         pendingWheel &&
