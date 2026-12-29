@@ -3,6 +3,7 @@ import WebKit
 
 struct Viewer: UIViewRepresentable {
     let address: URL
+    var defaults = ""
     let failed: (String) -> Void
     /// Messages from the page's bottom bar: "bar" when it appears, "disconnect" when tapped.
     let said: (String) -> Void
@@ -23,7 +24,7 @@ struct Viewer: UIViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.isElementFullscreenEnabled = true
         config.userContentController.addUserScript(WKUserScript(
-            source: Self.clipboardShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            source: Self.clipboardShim + defaults, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "clipboard")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "app")
         let web = WKWebView(frame: .zero, configuration: config)

@@ -20,10 +20,26 @@ struct ContentView: View {
     @State private var problem: String?
     @State private var leaving = false
     @State private var pageHasBar = false
+    @State private var tab = 0
 
     var body: some View {
-        if let target {
-            Viewer(address: target) { message in
+        if let target, target.path.hasPrefix("/agents") || target.path.hasPrefix("/settings") {
+            // These pages have their own header, so the way back sits above them, not on top.
+            VStack(spacing: 0) {
+                HStack {
+                    Button("Done") { self.target = nil }.frame(minWidth: 60, minHeight: 44)
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+                Viewer(address: target) { message in
+                    problem = message
+                    self.target = nil
+                } said: { _ in }
+                    .ignoresSafeArea(.container, edges: .bottom)
+            }
+            .background(Color.page)
+        } else if let target {
+            Viewer(address: target, defaults: SavedComputers.load().first { Address.sameOrigin($0.address, target) }?.defaultsScript ?? "") { message in
                 problem = message
                 self.target = nil
             } said: { message in
@@ -52,7 +68,83 @@ struct ContentView: View {
             }
             .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         } else {
-            Home(problem: $problem) { target = $0 }
+            TabView(selection: $tab) {
+                Home(problem: $problem) { target = $0 }
+                    .tabItem { Label("Devices", image: "monitor") }.tag(0)
+                SettingsTab { target = $0 }
+                    .tabItem { Label("Settings", image: "settings") }.tag(1)
+            }
+        }
+    }
+}
+
+struct SettingsTab: View {
+    let open: (URL) -> Void
+    @State private var computers = SavedComputers.load()
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(computers) { computer in
+                    NavigationLink {
+                        DeviceSettings(computer: computer, open: open)
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(computer.name).fontWeight(.medium)
+                            Text(computer.place).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    .listRowBackground(Color.card)
+                }
+                if computers.isEmpty {
+                    Text("Computers you connect to appear here.").foregroundStyle(.secondary).listRowBackground(Color.card)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color.page)
+            .navigationTitle("Settings")
+            .onAppear { computers = SavedComputers.load() }
+        }
+    }
+}
+
+struct DeviceSettings: View {
+    @State var computer: Computer
+    let open: (URL) -> Void
+
+    var body: some View {
+        List {
+            Section("On this phone") {
+                choice("Control", "touch", [("Mouse", "mouse"), ("Touch", "direct")])
+                choice("Stream", "dataSaver", [("Maxxing", "false"), ("Data Saver", "true")])
+                choice("Sound", "audio", [("On", "true"), ("Off", "false")])
+                choice("Stats HUD", "hud", [("On", "true"), ("Off", "false")])
+            }
+            .listRowBackground(Color.card)
+            Section("On \(computer.name)") {
+                Button { open(computer.page("/settings/")) } label: { Label("Host settings", image: "settings") }
+                Button { open(computer.page("/agents/")) } label: { Label("AI agents", image: "bot") }
+            }
+            .listRowBackground(Color.card)
+        }
+        .scrollContentBackground(.hidden)
+        .background(Color.page)
+        .navigationTitle(computer.name)
+    }
+
+    private func choice(_ title: String, _ key: String, _ options: [(String, String)]) -> some View {
+        Picker(title, selection: Binding(get: { computer.prefs?[key] ?? "" }, set: { value in
+            var list = SavedComputers.load()
+            var prefs = computer.prefs ?? [:]
+            prefs[key] = value.isEmpty ? nil : value
+            computer.prefs = prefs
+            if let index = list.firstIndex(where: { $0.id == computer.id }) {
+                list[index].prefs = prefs
+                SavedComputers.save(list)
+            }
+        })) {
+            Text("As last used").tag("")
+            ForEach(options, id: \.1) { Text($0.0).tag($0.1) }
         }
     }
 }
@@ -119,6 +211,19 @@ struct Home: View {
             .scrollContentBackground(.hidden)
             .background(Color.page)
             .navigationTitle("TailRemote")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Section("AI agents") {
+                            ForEach(computers) { computer in
+                                Button { open(computer.page("/agents/")) } label: { Label(computer.name, image: "bot") }
+                            }
+                            if computers.isEmpty { Text("Connect to a computer first") }
+                        }
+                    } label: { Image("menu").frame(width: 44, height: 44) }
+                    .accessibilityLabel("Menu")
+                }
+            }
             .refreshable { await check() }
             .task { await check() }
             .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {

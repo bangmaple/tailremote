@@ -5,6 +5,8 @@ struct Computer: Codable, Identifiable, Equatable {
     var address: URL
     var name: String
     var favorite = false
+    /// What this phone asks the page to use for this computer. A missing key means "as last used".
+    var prefs: [String: String]?
 
     var id: String { address.absoluteString }
     /// Host and port only, because the address may hold a token.
@@ -15,6 +17,25 @@ struct Computer: Codable, Identifiable, Equatable {
         let host = address.host ?? ""
         let isNumber = host.contains(":") || host.allSatisfy { $0.isNumber || $0 == "." }
         name = isNumber ? host : String(host.prefix { $0 != "." })
+    }
+}
+
+extension Computer {
+    /// Another page on the same host. The token stays out: these pages are for the tailnet.
+    func page(_ path: String) -> URL {
+        var parts = URLComponents(url: address, resolvingAgainstBaseURL: false)
+        parts?.path = path
+        parts?.query = nil
+        parts?.fragment = nil
+        return parts?.url ?? address
+    }
+
+    /// `prefs` as the object web/app.js reads.
+    var defaultsScript: String {
+        let saved: [String: String] = prefs ?? [:]
+        let values: [String: Any] = saved.mapValues { value in value == "true" ? true : value == "false" ? false : value as Any }
+        guard !values.isEmpty, let data = try? JSONSerialization.data(withJSONObject: values) else { return "" }
+        return "window.tailremoteDefaults = \(String(decoding: data, as: UTF8.self));"
     }
 }
 

@@ -83,6 +83,9 @@ public final class MainActivity extends Activity {
     private PermissionRequest mediaRequest;
     private volatile String address;
     private boolean favoritesOnly;
+    private String defaults = "";
+    /** The computer whose settings screen is open, so that Back returns to the list. */
+    private boolean inDevice;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -114,7 +117,9 @@ public final class MainActivity extends Activity {
 
     private void goBack() {
         if (fullscreen != null) leaveFullscreen();
+        else if (web == null && inDevice) showSettings();
         else if (web == null) finish();
+        else if (isHostPage(address)) showAddress();
         else askToLeave();
     }
 
@@ -138,8 +143,27 @@ public final class MainActivity extends Activity {
         title.setText(R.string.app_name);
         title.setTextColor(INK);
         title.setTextSize(24);
-        title.setPadding(0, 0, 0, dp(16));
-        home.addView(title);
+        ImageButton menu = new ImageButton(this);
+        menu.setImageResource(R.drawable.ic_menu);
+        menu.setBackground(pressable(rounded(Color.TRANSPARENT)));
+        menu.setContentDescription(getString(R.string.menu));
+        menu.setOnClickListener(v -> {
+            PopupMenu popup = new PopupMenu(this, menu);
+            for (Computers.Computer computer : loadComputers()) {
+                popup.getMenu().add(getString(R.string.agents_on, computer.name)).setOnMenuItemClickListener(item -> {
+                    openWeb(computer.page("/agents/"));
+                    return true;
+                });
+            }
+            if (popup.getMenu().size() == 0) popup.getMenu().add(R.string.no_computers).setEnabled(false);
+            popup.show();
+        });
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, 0, 0, dp(12));
+        header.addView(menu, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        header.addView(title);
+        home.addView(header);
 
         EditText field = new EditText(this);
         field.setTextColor(INK);
@@ -186,8 +210,111 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
         home.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        home.addView(bottomBar(false));
+        inDevice = false;
         root.addView(home, new FrameLayout.LayoutParams(-1, -1));
         fillList(tabs, list);
+    }
+
+    private View bottomBar(boolean settings) {
+        LinearLayout bar = new LinearLayout(this);
+        for (boolean isSettings : new boolean[] {false, true}) {
+            Button tab = new Button(this, null, android.R.attr.borderlessButtonStyle);
+            tab.setAllCaps(false);
+            tab.setText(isSettings ? R.string.settings : R.string.devices);
+            tab.setTextColor(isSettings == settings ? INK : FAINT);
+            tab.setSelected(isSettings == settings);
+            Drawable icon = getDrawable(isSettings ? R.drawable.ic_settings : R.drawable.ic_monitor);
+            icon.setTint(isSettings == settings ? INK : FAINT);
+            tab.setCompoundDrawablesWithIntrinsicBounds(null, icon, null, null);
+            tab.setOnClickListener(v -> {
+                if (isSettings) showSettings();
+                else showAddress();
+            });
+            bar.addView(tab, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        return bar;
+    }
+
+    private LinearLayout screen(String title) {
+        closeWeb();
+        TextView heading = new TextView(this);
+        heading.setText(title);
+        heading.setTextColor(INK);
+        heading.setTextSize(24);
+        heading.setPadding(0, 0, 0, dp(16));
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(PAGE);
+        page.setPadding(dp(16), dp(16), dp(16), dp(16));
+        page.addView(heading);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        page.addView(bottomBar(true));
+        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        return list;
+    }
+
+    private void line(LinearLayout list, String text, View.OnClickListener tapped) {
+        TextView row = new TextView(this);
+        row.setText(text);
+        row.setTextSize(16);
+        row.setTextColor(tapped == null ? FAINT : INK);
+        row.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
+        layout.topMargin = dp(8);
+        if (tapped != null) {
+            row.setBackground(pressable(outlined()));
+            row.setOnClickListener(tapped);
+        }
+        list.addView(row, layout);
+    }
+
+    private void showSettings() {
+        inDevice = false;
+        LinearLayout list = screen(getString(R.string.settings));
+        for (Computers.Computer computer : loadComputers()) {
+            line(list, computer.name + "\n" + computer.place(), v -> showDevice(computer.address));
+        }
+        if (list.getChildCount() == 0) line(list, getString(R.string.no_computers), null);
+    }
+
+    private void showDevice(String target) {
+        for (Computers.Computer computer : loadComputers()) {
+            if (!computer.address.equals(target)) continue;
+            LinearLayout list = screen(computer.name);
+            inDevice = true;
+            line(list, getString(R.string.on_phone), null);
+            choice(list, computer, R.string.control, "touch", new int[] {R.string.mouse, R.string.touch}, "mouse", "direct");
+            choice(list, computer, R.string.stream, "dataSaver", new int[] {R.string.maxxing, R.string.data_saver}, "false", "true");
+            choice(list, computer, R.string.sound, "audio", new int[] {R.string.on, R.string.off}, "true", "false");
+            choice(list, computer, R.string.stats, "hud", new int[] {R.string.on, R.string.off}, "true", "false");
+            line(list, getString(R.string.on_computer, computer.name), null);
+            line(list, getString(R.string.host_settings), v -> openWeb(computer.page("/settings/")));
+            line(list, getString(R.string.agents), v -> openWeb(computer.page("/agents/")));
+        }
+    }
+
+    private void choice(LinearLayout list, Computers.Computer computer, int title, String key, int[] labels, String... values) {
+        String[] names = {getString(R.string.as_last), getString(labels[0]), getString(labels[1])};
+        String[] all = {"", values[0], values[1]};
+        int chosen = Math.max(0, java.util.Arrays.asList(all).indexOf(computer.pref(key)));
+        line(list, getString(title) + ": " + names[chosen], v -> new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setSingleChoiceItems(names, chosen, (dialog, which) -> {
+                    change(computer, found -> found.setPref(key, all[which]));
+                    dialog.dismiss();
+                    showDevice(computer.address);
+                })
+                .show());
+    }
+
+    private static boolean isHostPage(String url) {
+        String path = Uri.parse(url).getPath();
+        return path != null && (path.startsWith("/agents") || path.startsWith("/settings"));
     }
 
     private void fillList(LinearLayout tabs, LinearLayout list) {
@@ -349,6 +476,7 @@ public final class MainActivity extends Activity {
         List<Computers.Computer> all = loadComputers();
         Computers.use(all, target);
         saveComputers(all);
+        defaults = all.get(0).defaultsScript();
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
         openWeb(target);
     }
@@ -530,7 +658,8 @@ public final class MainActivity extends Activity {
 
         @Override
         public void onPageStarted(WebView view, String url, Bitmap icon) {
-            view.evaluateJavascript(CLIPBOARD_SHIM, null);
+            view.evaluateJavascript(CLIPBOARD_SHIM + defaults, null);
+            defaults = "";
         }
 
         @Override

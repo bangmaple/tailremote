@@ -15,6 +15,9 @@ public class ComputersTest {
         assertEquals("10.0.0.5:7080", all.get(0).place());
         all.get(0).name = "My\tPC";
         all.get(0).favorite = true;
+        all.get(0).setPref("touch", "direct");
+        all.get(0).setPref("hud", "true");
+        all.get(0).setPref("audio", "alert(1)");
         Computers.use(all, "https://desk.example.ts.net");
         Computers.use(all, "http://10.0.0.5:7080/?token=new");
         all = Computers.parse(Computers.format(all));
@@ -22,6 +25,9 @@ public class ComputersTest {
         assertEquals("http://10.0.0.5:7080/?token=new", all.get(0).address);
         assertEquals("My PC", all.get(0).name);
         assertTrue(all.get(0).favorite);
+        assertEquals("direct", all.get(0).pref("touch"));
+        assertEquals("window.tailremoteDefaults={touch:'direct',hud:true,};", all.get(0).defaultsScript());
+        assertEquals("http://10.0.0.5:7080/agents/", all.get(0).page("/agents/"));
         assertEquals("desk", all.get(1).name);
     }
 }

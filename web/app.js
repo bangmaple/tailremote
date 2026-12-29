@@ -409,6 +409,9 @@ function startViewer() {
       const parsed = JSON.parse(readStorage('localStorage', prefKey()) || '{}');
       if (parsed && typeof parsed === 'object') saved = parsed;
     } catch {}
+    // The phone app's per-computer choices win when a connection starts.
+    Object.assign(saved, window.tailremoteDefaults);
+    delete window.tailremoteDefaults;
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
     if (saved.dataSaver === undefined) {
       const oldBitrate = String(saved.maxBitrate ?? '');
