@@ -2183,3 +2183,16 @@ body.touch-mode dialog:focus-visible {
 #keyBar .keyBarExtra[hidden] {
   display: none;
 }
+
+/* Chosen in the phone app. The picture stays on black. */
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #fafafa;
+  --surface: #ffffff;
+  --ink: #18181b;
+  --faint: #52525b;
+  --line: #e4e4e7;
+  --line-strong: #d4d4d8;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --accent-ink: #1d4ed8;
+}

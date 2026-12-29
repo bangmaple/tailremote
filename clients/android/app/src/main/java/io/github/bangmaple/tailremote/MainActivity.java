@@ -63,11 +63,11 @@ public final class MainActivity extends Activity {
     private static final int PICK_FILES = 1;
     private static final int ASK_MEDIA = 2;
     // The same neutrals as the page the viewer shows.
-    private static final int PAGE = 0xFF09090B;
-    private static final int CARD = 0xFF141417;
-    private static final int LINE = 0xFF27272A;
-    private static final int INK = 0xFFF4F4F5;
-    private static final int FAINT = 0xFFA1A1AA;
+    private int PAGE = 0xFF09090B;
+    private int CARD = 0xFF141417;
+    private int LINE = 0xFF27272A;
+    private int INK = 0xFFF4F4F5;
+    private int FAINT = 0xFFA1A1AA;
 
     // WebView refuses clipboard reads, and plain http pages have no navigator.clipboard at all.
     private static final String CLIPBOARD_SHIM =
@@ -88,8 +88,30 @@ public final class MainActivity extends Activity {
     private boolean inDevice;
 
     @Override
+    protected void attachBaseContext(android.content.Context base) {
+        // getPreferences() is not ready yet; this is the file it reads.
+        String lang = base.getSharedPreferences("MainActivity", MODE_PRIVATE).getString("lang", "");
+        if (!lang.isEmpty()) {
+            android.content.res.Configuration config = new android.content.res.Configuration();
+            config.setLocale(java.util.Locale.forLanguageTag(lang));
+            base = base.createConfigurationContext(config);
+        }
+        super.attachBaseContext(base);
+    }
+
+    @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (getPreferences(MODE_PRIVATE).getString("theme", "").equals("light")) {
+            setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+            PAGE = 0xFFFAFAFA;
+            CARD = 0xFFFFFFFF;
+            LINE = 0xFFE4E4E7;
+            INK = 0xFF18181B;
+            FAINT = 0xFF52525B;
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        }
         root = new FrameLayout(this);
         root.setBackgroundColor(PAGE);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -151,7 +173,7 @@ public final class MainActivity extends Activity {
             PopupMenu popup = new PopupMenu(this, menu);
             for (Computers.Computer computer : loadComputers()) {
                 popup.getMenu().add(getString(R.string.agents_on, computer.name)).setOnMenuItemClickListener(item -> {
-                    openWeb(computer.page("/agents/"));
+                    openPage(computer, "/agents/");
                     return true;
                 });
             }
@@ -287,6 +309,9 @@ public final class MainActivity extends Activity {
             getPreferences(MODE_PRIVATE).edit().putString("global", all.prefs).apply();
             showSettings();
         });
+        line(list, getString(R.string.app_section), null);
+        appChoice(list, R.string.language, "lang", new String[] {getString(R.string.automatic), "English", "Tiếng Việt"}, "", "en", "vi");
+        appChoice(list, R.string.theme, "theme", new String[] {getString(R.string.dark), getString(R.string.light)}, "", "light");
         line(list, getString(R.string.about), null);
         try {
             android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
@@ -307,9 +332,37 @@ public final class MainActivity extends Activity {
                 showDevice(computer.address);
             });
             line(list, getString(R.string.on_computer, computer.name), null);
-            line(list, getString(R.string.host_settings), v -> openWeb(computer.page("/settings/")));
-            line(list, getString(R.string.agents), v -> openWeb(computer.page("/agents/")));
+            line(list, getString(R.string.host_settings), v -> openPage(computer, "/settings/"));
+            line(list, getString(R.string.agents), v -> openPage(computer, "/agents/"));
         }
+    }
+
+    private void openPage(Computers.Computer computer, String path) {
+        defaults = defaultsFor(computer);
+        openWeb(computer.page(path));
+    }
+
+    private void appChoice(LinearLayout list, int title, String key, String[] names, String... values) {
+        int chosen = Math.max(0, java.util.Arrays.asList(values).indexOf(getPreferences(MODE_PRIVATE).getString(key, "")));
+        line(list, getString(title) + ": " + names[chosen], v -> new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setSingleChoiceItems(names, chosen, (dialog, which) -> {
+                    getPreferences(MODE_PRIVATE).edit().putString(key, values[which]).commit();
+                    dialog.dismiss();
+                    // shortcut: comes back on the Devices tab; keep the tab if that annoys.
+                    recreate();
+                })
+                .show());
+    }
+
+    /** Language and theme are app-wide, so they join every computer's choices. */
+    private String defaultsFor(Computers.Computer computer) {
+        String extra = global();
+        for (String key : new String[] {"lang", "theme"}) {
+            String value = getPreferences(MODE_PRIVATE).getString(key, "");
+            if (!value.isEmpty()) extra += (extra.isEmpty() ? "" : ",") + key + "=" + value;
+        }
+        return computer.defaultsScript(extra);
     }
 
     private String global() {
@@ -513,7 +566,7 @@ public final class MainActivity extends Activity {
         List<Computers.Computer> all = loadComputers();
         Computers.use(all, target);
         saveComputers(all);
-        defaults = all.get(0).defaultsScript(global());
+        defaults = defaultsFor(all.get(0));
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
         openWeb(target);
     }

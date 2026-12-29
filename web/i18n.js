@@ -4,6 +4,7 @@ export const SUPPORTED_LOCALES = [
   'en',
   'zh-Hans',
   'zh-Hant',
+  'vi',
   'ja',
   'ko',
   'de',
@@ -284,7 +285,7 @@ function fetchPack(lang) {
   if (typeof fetch !== 'function') return Promise.resolve(null);
   const existing = inFlight.get(lang);
   if (existing) return existing;
-  const url = resolveBaseUrl() + '/' + encodeURIComponent(lang) + '.json?v=' + encodeURIComponent(I18N_VERSION);
+  const url = (lang === 'vi' ? '/i18n' : resolveBaseUrl()) + '/' + encodeURIComponent(lang) + '.json?v=' + encodeURIComponent(I18N_VERSION);
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   let timer = null;
   const promise = (async () => {

@@ -3,16 +3,36 @@ import SwiftUI
 @main
 struct TailRemoteApp: App {
     var body: some Scene {
-        WindowGroup { ContentView().preferredColorScheme(.dark).tint(.ink) }
+        WindowGroup { Root() }
+    }
+}
+
+struct Root: View {
+    @AppStorage("theme") private var theme = ""
+    @AppStorage("lang") private var lang = ""
+
+    var body: some View {
+        ContentView()
+            .environment(\.locale, lang.isEmpty ? .current : Locale(identifier: lang))
+            .preferredColorScheme(theme == "light" ? .light : .dark)
+            .tint(.ink)
     }
 }
 
 /// The same neutrals as the page the viewer shows.
 extension Color {
-    static let page = Color(red: 0.035, green: 0.035, blue: 0.043)
-    static let card = Color(red: 0.078, green: 0.078, blue: 0.09)
-    static let line = Color(red: 0.153, green: 0.153, blue: 0.165)
-    static let ink = Color(red: 0.957, green: 0.957, blue: 0.961)
+    static let page = themed(0xFAFAFA, 0x09090B)
+    static let card = themed(0xFFFFFF, 0x141417)
+    static let line = themed(0xE4E4E7, 0x27272A)
+    static let ink = themed(0x18181B, 0xF4F4F5)
+
+    private static func themed(_ light: Int, _ dark: Int) -> Color {
+        Color(uiColor: UIColor { traits in
+            let hex = traits.userInterfaceStyle == .light ? light : dark
+            return UIColor(red: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255,
+                           blue: CGFloat(hex & 255) / 255, alpha: 1)
+        })
+    }
 }
 
 struct ContentView: View {
@@ -31,7 +51,7 @@ struct ContentView: View {
                     Spacer()
                 }
                 .padding(.horizontal, 8)
-                Viewer(address: target) { message in
+                Viewer(address: target, defaults: SavedComputers.load().first { Address.sameOrigin($0.address, target) }?.defaultsScript ?? "") { message in
                     problem = message
                     self.target = nil
                 } said: { _ in }
@@ -80,6 +100,8 @@ struct ContentView: View {
 
 struct SettingsTab: View {
     let open: (URL) -> Void
+    @AppStorage("theme") private var theme = ""
+    @AppStorage("lang") private var lang = ""
     @State private var computers = SavedComputers.load()
     @State private var global = GlobalPrefs.load()
 
@@ -106,6 +128,18 @@ struct SettingsTab: View {
                     global = $0
                     GlobalPrefs.save($0)
                 }))
+                Section("App") {
+                    Picker("Language", selection: $lang) {
+                        Text("Default").tag("")
+                        Text(verbatim: "English").tag("en")
+                        Text(verbatim: "Tiếng Việt").tag("vi")
+                    }
+                    Picker("Theme", selection: $theme) {
+                        Text("Dark").tag("")
+                        Text("Light").tag("light")
+                    }
+                }
+                .listRowBackground(Color.card)
                 Section("About") {
                     LabeledContent("Version", value: info("CFBundleShortVersionString"))
                     LabeledContent("Build", value: info("CFBundleVersion"))
@@ -148,23 +182,23 @@ struct DeviceSettings: View {
 }
 
 struct PrefsSection: View {
-    let title: String
+    let title: LocalizedStringKey
     @Binding var prefs: [String: String]
 
     var body: some View {
         Section(title) {
             choice("Control", "touch", [("Mouse", "mouse"), ("Touch", "direct")])
             choice("Stream", "dataSaver", [("Maxxing", "false"), ("Data Saver", "true")])
-            choice("Bitrate", "bitrate", ["5", "10", "20", "30", "50"].map { ("\($0) Mbps", $0) })
-            choice("Frame rate", "fpsCap", ["30", "60", "90", "120"].map { ($0, $0) })
-            choice("Resolution", "maxHeight", ["720", "1080", "1440"].map { ("\($0)p", $0) })
+            choice("Bitrate", "bitrate", ["5", "10", "20", "30", "50"].map { (LocalizedStringKey("\($0) Mbps"), $0) })
+            choice("Frame rate", "fpsCap", ["30", "60", "90", "120"].map { (LocalizedStringKey($0), $0) })
+            choice("Resolution", "maxHeight", ["720", "1080", "1440"].map { (LocalizedStringKey("\($0)p"), $0) })
             choice("Sound", "audio", [("On", "true"), ("Off", "false")])
             choice("Stats HUD", "hud", [("On", "true"), ("Off", "false")])
         }
         .listRowBackground(Color.card)
     }
 
-    private func choice(_ title: String, _ key: String, _ options: [(String, String)]) -> some View {
+    private func choice(_ title: LocalizedStringKey, _ key: String, _ options: [(LocalizedStringKey, String)]) -> some View {
         Picker(title, selection: Binding(get: { prefs[key] ?? "" }, set: { prefs[key] = $0.isEmpty ? nil : $0 })) {
             Text("Default").tag("")
             ForEach(options, id: \.1) { Text($0.0).tag($0.1) }

@@ -32,7 +32,8 @@ extension Computer {
 
     /// This computer's choices over the ones for all computers, as the object web/app.js reads.
     var defaultsScript: String {
-        let all = GlobalPrefs.load().merging(prefs ?? [:]) { $1 }
+        var all = GlobalPrefs.load().merging(prefs ?? [:]) { $1 }
+        for key in ["lang", "theme"] { all[key] = UserDefaults.standard.string(forKey: key).flatMap { $0.isEmpty ? nil : $0 } }
         let values: [String: Any] = all.mapValues { value in
             value == "true" ? true : value == "false" ? false : Int(value) ?? value as Any
         }
