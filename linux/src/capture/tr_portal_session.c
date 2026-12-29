@@ -494,11 +494,7 @@ static tr_portal_session_t *portal_session_open_impl(bool show_cursor, bool virt
             continue;
         }
         if (!session_handle[0] || !has_token || (cancel && atomic_load(cancel))) break;
-        if (virtual_display) {
-            tr_portal_virtual_token_clear();
-        } else {
-            tr_portal_token_clear();
-        }
+        /* The saved permission stays: a dialog that nobody answered does not make it invalid, and a new one replaces it. */
         has_token = false;
     }
 
