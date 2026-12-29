@@ -35,6 +35,7 @@ struct MediaTransportSessionSnapshot {
 final class MediaEngine {
     private let backend: TailRTCBackend
     let ai: AIControl
+    let devices: DevicePermissions
     private var sessions: [String: ActiveSession] = [:]
     private var activity: NSObjectProtocol?
     private nonisolated(unsafe) var screenWakeObserver: NSObjectProtocol?
@@ -146,9 +147,10 @@ final class MediaEngine {
         }
     }
 
-    init(backend: TailRTCBackend = TailRTCBackend(useSystemAudioCapture: true), ai: AIControl = AIControl()) {
+    init(backend: TailRTCBackend = TailRTCBackend(useSystemAudioCapture: true), ai: AIControl = AIControl(), devices: DevicePermissions = DevicePermissions()) {
         self.backend = backend
         self.ai = ai
+        self.devices = devices
     }
 
     var supportedCodecs: [String] { backend.supportedCodecs }
@@ -220,7 +222,7 @@ final class MediaEngine {
     }
 
     func answer(sdp: String, displayID: CGDirectDisplayID, fps: Int, maxBitrateMbps: Int? = nil, showCursor: Bool = false, codec: String?,
-                preferredCodec: String? = nil, hdr: Bool = false, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, trace: Bool = false, aiSessionID: String? = nil) async throws -> (sessionID: String, sdp: String) {
+                preferredCodec: String? = nil, hdr: Bool = false, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, trace: Bool = false, aiSessionID: String? = nil, deviceAddress: String? = nil) async throws -> (sessionID: String, sdp: String) {
         let id = aiSessionID ?? UUID().uuidString
         let transport = try backend.makeSession()
         let capture = MediaCapture(transport: transport)
@@ -237,9 +239,11 @@ final class MediaEngine {
             direct: direct,
             ownerClientIP: ownerClientIP,
             clientID: clientID,
-            ai: aiSessionID != nil
+            ai: aiSessionID != nil,
+            deviceAddress: deviceAddress
         )
-        session.gateInput(ai, id: id)
+        session.gateInput(ai, devices: devices, id: id)
+        transport.setSoundAllowed(aiSessionID == nil && devices.allows("sound", address: deviceAddress))
         session.didFinish = { [weak self] in Task { @MainActor in self?.close(sessionID: id) } }
         session.didCaptureStop = { [weak self] in self?.scheduleCaptureRestart() }
         session.didStart = { [weak self] in self?.lastSessionError = nil }
@@ -348,12 +352,28 @@ final class MediaEngine {
         }
     }
 
-    /// `peopleOnly` leaves out AI sessions, which never get clipboard contents.
-    func broadcastBinary(_ data: Data, peopleOnly: Bool = false) {
-        for session in sessions.values where !(peopleOnly && session.isAI) {
+    func broadcastBinary(_ data: Data) {
+        for session in sessions.values {
             session.sendBinary(data)
         }
     }
+
+    /// Clipboard contents never reach an AI session or a device whose clipboard is off.
+    func broadcastClipboard(_ data: Data) {
+        for session in sessions.values where !session.isAI && devices.allows("clipboard", address: session.deviceAddress) {
+            session.sendBinary(data)
+        }
+    }
+
+    /// A device's permissions changed: apply them to its open sessions.
+    func applyPermissions(address: String) {
+        for session in sessions.values where session.deviceAddress == address {
+            if !devices.allows("input", address: address) { session.releaseInput() }
+            if !session.isAI { session.transport.setSoundAllowed(devices.allows("sound", address: address)) }
+        }
+    }
+
+    func deviceAddress(sessionID: String) -> String? { sessions[sessionID]?.deviceAddress }
 
     /// An AI session was allowed: send its picture from now on.
     func showPicture(sessionID: String) {
@@ -428,6 +448,7 @@ private final class ActiveSession {
     let ownerClientIP: String?
     let clientID: String?
     let isAI: Bool
+    let deviceAddress: String?
     private let controls: PlatformInputSession
 
     var didFinish: (() -> Void)?
@@ -443,7 +464,8 @@ private final class ActiveSession {
     private var cursorTask: Task<Void, Never>?
     private var lastCursorShape: String = "default"
 
-    init(transport: TailRTCSession, capture: MediaCapture, displayID: CGDirectDisplayID, viewer: TSAccess.Node?, direct: Bool, ownerClientIP: String? = nil, clientID: String? = nil, ai: Bool = false) {
+    init(transport: TailRTCSession, capture: MediaCapture, displayID: CGDirectDisplayID, viewer: TSAccess.Node?, direct: Bool, ownerClientIP: String? = nil, clientID: String? = nil, ai: Bool = false, deviceAddress: String? = nil) {
+        self.deviceAddress = deviceAddress
         self.isAI = ai
         self.transport = transport
         self.capture = capture
@@ -456,14 +478,19 @@ private final class ActiveSession {
     }
 
     /// Must run before the first input can arrive.
-    func gateInput(_ ai: AIControl, id: String) {
+    func gateInput(_ ai: AIControl, devices: DevicePermissions, id: String) {
+        let address = deviceAddress
         guard isAI else {
-            controls.admit = { ai.admitPersonInput($0) }
+            controls.admit = { devices.allows("input", address: address) && ai.admitPersonInput($0) }
             return
         }
-        controls.admit = { _ in ai.acceptsInput(id: id) }
+        controls.admit = { _ in devices.allows("input", address: address) && ai.acceptsInput(id: id) }
         ai.setRelease(id: id) { [weak controls] in controls?.releaseHeld() }
         capture.setHeld(!ai.isAllowed(id: id))
+    }
+
+    func releaseInput() {
+        controls.releaseHeld()
     }
 
     func setDisplay(_ newDisplayID: CGDirectDisplayID) {

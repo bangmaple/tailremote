@@ -89,6 +89,7 @@ actor HostHTTPServer {
     typealias UploadCreator = @Sendable (String, String, String?, String?, Bool, String?) async throws -> (url: URL, handle: FileHandle?, relativePath: String, releaseLease: (@Sendable () -> Void)?)
     typealias DownloadLookup = @Sendable (String) async -> (url: URL, name: String)?
     typealias FolderRegistrar = @Sendable (String) -> Void
+    typealias FilePermission = @Sendable (_ clientIP: String?, _ direct: Bool, _ local: Bool) async -> Bool
     typealias TailscaleProxyVerifier = @Sendable (_ clientIP: String, _ clientPort: UInt16, _ serverPort: UInt16) -> Bool
 
     private let listener: TailHTTPServer
@@ -108,6 +109,7 @@ actor HostHTTPServer {
     private let registerFolder: FolderRegistrar
     private let appleTouchIconProvider: (@Sendable () -> Data?)?
     private let tailscaleProxyVerifier: TailscaleProxyVerifier
+    private let filePermission: FilePermission
     nonisolated let localKey: String
     private let localKeyURL: URL?
     private var persistedLocalKey = false
@@ -165,8 +167,10 @@ actor HostHTTPServer {
             TailscaleProxyPeer.isTrustedLoopbackProxy(clientIP: $0, clientPort: $1, serverPort: $2)
         },
         localKey: String = LocalKeyStore.generateKey(),
-        localKeyURL: URL? = nil
+        localKeyURL: URL? = nil,
+        filePermission: @escaping FilePermission = { _, _, _ in true }
     ) {
+        self.filePermission = filePermission
         self.pacer = pacer
         self.listener = TailHTTPServer(host: "127.0.0.1", port: port, pacer: pacer)
         self.webRoot = webRoot
@@ -540,6 +544,9 @@ actor HostHTTPServer {
     }
 
     func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true) async -> HostResponse {
+        if request.path.hasPrefix("/api/files/"), !(await filePermission(clientIP, direct, local)) {
+            return .error("Turned off for this device.", status: 403)
+        }
         if request.path == "/api/files/upload" && request.method == "POST" {
             guard originMatches(request.headers["origin"], expected: origin) else {
                 return .error("Open this action from TailRemote.", status: 403)

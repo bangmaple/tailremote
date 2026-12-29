@@ -18,6 +18,7 @@ final class HostController {
     var nativeFileDrag = NativeFileDrag()
 
     let ai: AIControl
+    let devices: DevicePermissions
     /// Set by the app: shows the panel's new state, and the system notification for a new AI session.
     var onAIChanged: (() -> Void)?
     var notifyAIStarted: ((String) -> Void)?
@@ -25,6 +26,7 @@ final class HostController {
     init(displays: PlatformDisplays? = nil, settingsURL: URL = SettingsStore.defaultURL) {
         self.displays = displays ?? PlatformDisplays()
         ai = AIControl(settingsURL: settingsURL)
+        devices = DevicePermissions(settingsURL: settingsURL)
     }
     lazy var pasteAtAction: @MainActor (_ normX: Double, _ normY: Double, _ displayID: CGDirectDisplayID) async -> Bool = { [weak self] normX, normY, displayID in
         guard let self else { return false }
@@ -45,7 +47,7 @@ final class HostController {
     private var restoreTaskID: UInt64 = 0
     var displayRestoreDelay: Duration = .seconds(3)
     lazy var media: MediaEngine = {
-        let engine = MediaEngine(ai: ai)
+        let engine = MediaEngine(ai: ai, devices: devices)
         engine.onAllSessionsClosed = { [weak self] in
             self?.scheduleDisplayRestore()
         }
@@ -55,7 +57,7 @@ final class HostController {
             self?.transfer.setWatching(count > 0)
         }
         transfer.onClipboardEvent = { [weak engine] frame in
-            engine?.broadcastBinary(frame, peopleOnly: true)
+            engine?.broadcastClipboard(frame)
         }
         AppUpdater.shared.onStateChanged = { [weak engine] update in
             if let frame = BinaryControlFrame.encodeHostUpdate(from: update) {
@@ -232,6 +234,7 @@ final class HostController {
 
     func handle(_ req: HostRequest) async -> HostResponse {
         do {
+            try requirePermissions(req)
             if let syncPayload = try handleSyncRoute(req) {
                 return try .json(syncPayload)
             }
@@ -295,6 +298,8 @@ final class HostController {
                 response = try handleAIStep(req)
             case ("GET", "/api/ai/ask"), ("POST", "/api/ai/ask"):
                 response = try handleAIAsk(req)
+            case ("GET", "/api/devices"), ("POST", "/api/devices"):
+                response = try handleDevices(req)
             case ("GET", "/api/drop-target"), ("POST", "/api/drop-target"):
                 response = try await handleDropTarget(req)
             case ("POST", "/api/clipboard"):

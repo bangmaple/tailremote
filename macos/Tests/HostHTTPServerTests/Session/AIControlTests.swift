@@ -329,3 +329,72 @@ final class AIRouteTests: XCTestCase {
         XCTAssertNil(HostHTTPServer.staticResource(for: "/settings/other.js"))
     }
 }
+
+final class DevicePermissionTests: XCTestCase {
+    private var folder: URL!
+    private var settings: URL { folder.appendingPathComponent("settings.json") }
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("devices-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func rows(_ devices: DevicePermissions) -> [[String: Any]] {
+        devices.payload()["devices"] as? [[String: Any]] ?? []
+    }
+
+    func testDevicesAreSavedNewestFirstAndCapped() throws {
+        let devices = DevicePermissions(settingsURL: settings)
+        devices.seen(address: "100.64.0.1", name: "phone", at: 1)
+        try devices.set(address: "100.64.0.1", off: ["input", "camera", "input"])
+        for index in 2...70 { devices.seen(address: "d\(index)", name: "n", at: index) }
+        XCTAssertEqual(rows(devices).count, 64)
+        XCTAssertEqual(rows(devices).first?["address"] as? String, "d70")
+        let reloaded = DevicePermissions(settingsURL: settings)
+        XCTAssertFalse(reloaded.allows("input", address: "100.64.0.1"), "a restricted device is not forgotten")
+        XCTAssertTrue(reloaded.allows("sound", address: "100.64.0.1"))
+        XCTAssertTrue(reloaded.allows("input", address: nil))
+        XCTAssertThrowsError(try devices.set(address: "100.64.0.1", off: ["all"]))
+        XCTAssertThrowsError(try devices.set(address: "unknown", off: []))
+        XCTAssertEqual(devices.payload()["can"] as? [String], ["sound", "input", "clipboard", "files"])
+    }
+
+    @MainActor
+    func testRoutesEnforceWhatIsOff() async throws {
+        let host = HostController(settingsURL: settings)
+        host.devices.seen(address: "100.64.0.1", name: "phone")
+        host.devices.seen(address: "direct", name: "Direct Network")
+        func call(_ method: String, _ path: String, _ body: String = "", direct: Bool = false,
+                  native: Bool = true) async -> HostResponse {
+            await host.handle(HostRequest(
+                method: method, path: path, body: Data(body.utf8), local: false, direct: direct,
+                directToken: nil, clientIP: direct ? "192.168.1.20" : "100.64.0.1", hostHeader: "h", native: native
+            ))
+        }
+        let change = #"{"address":"100.64.0.1","off":["clipboard","files"]}"#
+        let noHeader = await call("POST", "/api/devices", change, native: false)
+        XCTAssertEqual(noHeader.status, 403)
+        let fromDirect = await call("GET", "/api/devices", direct: true)
+        XCTAssertEqual(fromDirect.status, 403)
+        let wrong = await call("POST", "/api/devices", #"{"address":"100.64.0.1","off":"files"}"#)
+        XCTAssertEqual(wrong.status, 400)
+        let changed = await call("POST", "/api/devices", change)
+        XCTAssertEqual(changed.status, 200)
+
+        let read = await call("GET", "/api/clipboard")
+        XCTAssertEqual(read.status, 403)
+        let write = await call("POST", "/api/clipboard", #"{"text":"x"}"#)
+        XCTAssertEqual(write.status, 403)
+        let files = await call("POST", "/api/clipboard", #"{"files":["a"]}"#)
+        XCTAssertEqual(files.status, 403)
+        let drop = await call("GET", "/api/drop-target")
+        XCTAssertEqual(drop.status, 403)
+        XCTAssertFalse(host.mayTransferFiles(clientIP: "100.64.0.1", direct: false, local: false))
+        XCTAssertTrue(host.mayTransferFiles(clientIP: "100.64.0.1", direct: true, local: false))
+        XCTAssertTrue(host.mayTransferFiles(clientIP: nil, direct: false, local: true))
+    }
+}

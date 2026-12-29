@@ -125,7 +125,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             },
             registerFolder: { _ = transfer.registerProbedFolder($0) },
-            localKeyURL: localKeyURL
+            localKeyURL: localKeyURL,
+            filePermission: { [host] clientIP, direct, local in
+                await host.mayTransferFiles(clientIP: clientIP, direct: direct, local: local)
+            }
         )
         host.onAIChanged = { [weak self] in self?.mainWindow?.model.refreshLocal() }
         host.notifyAIStarted = { name in

@@ -47,6 +47,9 @@ final class TailRTCCallbackBox: @unchecked Sendable {
 final class TailRTCSession: @unchecked Sendable {
     let useSystemAudioCapture: Bool
     @MainActor var hasAudio: Bool = false
+    /// False for AI sessions and devices whose sound is off; `audioWanted` remembers what was negotiated.
+    @MainActor private(set) var soundAllowed = true
+    @MainActor var audioWanted = false
 
     @MainActor var onConnected: (() -> Void)?
     @MainActor var onDisconnected: (() -> Void)?
@@ -576,6 +579,16 @@ final class TailRTCSession: @unchecked Sendable {
         }
 
         return MediaTransportAnswerResult(sdp: answerSDP, captureLimits: limits)
+    }
+
+    @MainActor
+    func setSoundAllowed(_ allowed: Bool) {
+        guard !closed, allowed != soundAllowed else { return }
+        let wanted = audioWanted
+        if !allowed { disableAudioPipeline() }
+        soundAllowed = allowed
+        audioWanted = wanted
+        if allowed && wanted { enableAudioPipeline() }
     }
 
     @MainActor

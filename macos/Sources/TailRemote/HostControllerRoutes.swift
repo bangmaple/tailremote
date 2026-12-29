@@ -10,6 +10,55 @@ extension HostController {
         return normalized.isEmpty ? nil : normalized
     }
 
+    /// The address permissions are stored under: "direct", or the device's first Tailscale address. Nil is this computer.
+    func deviceAddress(clientIP: String?, direct: Bool, local: Bool = false) -> String? {
+        if local { return nil }
+        if direct { return DevicePermissions.directAddress }
+        guard let ip = Self.normalizeClientIP(clientIP) else { return nil }
+        let node = access?.peers.first { $0.TailscaleIPs?.contains { $0.lowercased() == ip } == true }
+        return node?.TailscaleIPs?.first?.lowercased() ?? ip
+    }
+
+    func mayTransferFiles(clientIP: String?, direct: Bool, local: Bool) -> Bool {
+        devices.allows("files", address: deviceAddress(clientIP: clientIP, direct: direct, local: local))
+    }
+
+    /// The routes that carry clipboard contents, files or input. File transfers are checked by the server.
+    func requirePermissions(_ req: HostRequest) throws {
+        var needed: [String] = []
+        switch req.path {
+        case "/api/drop-target":
+            needed = ["files"]
+        case "/api/clipboard":
+            let body = req.method == "POST" ? try JSONObject.decode(req.body) : [:]
+            if body["files"] != nil && body["text"] == nil && body["html"] == nil {
+                needed = body["paste"] as? Bool == true ? ["files", "input"] : ["files"]
+            } else {
+                needed = ["clipboard"]
+            }
+        default:
+            return
+        }
+        let address = deviceAddress(clientIP: req.clientIP, direct: req.direct, local: req.local)
+        for name in needed where !devices.allows(name, address: address) {
+            throw PlatformError("Turned off for this device.", status: 403)
+        }
+    }
+
+    func handleDevices(_ req: HostRequest) throws -> Any {
+        try requireNative(req)
+        guard !req.direct else { throw PlatformError("Tailnet access required.", status: 403) }
+        if req.method == "POST" {
+            let body = try JSONObject.decode(req.body)
+            guard let address = body["address"] as? String, let off = body["off"] as? [String] else {
+                throw PlatformError("Invalid device request.", status: 400)
+            }
+            try devices.set(address: address, off: off)
+            media.applyPermissions(address: address)
+        }
+        return devices.payload()
+    }
+
     func authorizeSessionAccess(_ req: HostRequest, sessionID: String) throws {
         if req.local { return }
         let callerIP = Self.normalizeClientIP(req.clientIP)
@@ -247,6 +296,8 @@ extension HostController {
                 reserved = id
                 if let replaced { media.close(sessionID: replaced) }
             }
+            let device = req.direct ? DevicePermissions.directAddress
+                : viewer?.TailscaleIPs?.first?.lowercased() ?? deviceAddress(clientIP: req.clientIP, direct: false)
             let result = try await media.answer(
                 sdp: parsed.sdp, displayID: parsed.display, fps: parsed.fps,
                 maxBitrateMbps: parsed.maxBitrateMbps, showCursor: parsed.showCursor,
@@ -255,8 +306,12 @@ extension HostController {
                 hostIPs: hostIPs, viewer: viewer, direct: req.direct,
                 ownerClientIP: Self.normalizeClientIP(req.clientIP),
                 switchDirection: parsed.switchDirection && agent == nil, clientID: parsed.clientID, trace: parsed.trace,
-                aiSessionID: reserved
+                aiSessionID: reserved,
+                deviceAddress: device
             )
+            if let device {
+                devices.seen(address: device, name: req.direct ? "Direct Network" : viewer?.HostName ?? viewer?.DNSName ?? device)
+            }
             if let agent {
                 notifyAIStarted?(agent.name)
                 onAIChanged?()
@@ -375,6 +430,9 @@ extension HostController {
         let body = try JSONObject.decode(req.body)
         if action == "audio" {
             guard !media.isAISession(sessionID) else { throw PlatformError("An AI session gets video only.", status: 403) }
+            guard devices.allows("sound", address: media.deviceAddress(sessionID: sessionID)) else {
+                throw PlatformError("Turned off for this device.", status: 403)
+            }
             guard let sdp = body["sdp"] as? String else {
                 throw PlatformError("Invalid audio offer.", status: 400)
             }
