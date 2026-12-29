@@ -424,6 +424,12 @@ final class MediaEngine {
         }
     }
 
+    /// The host ends an AI session (stop, deny, mode off): the text tells the AI side not to reconnect by itself.
+    func endAI(sessionID: String) {
+        sessions[sessionID]?.sendMessage("session-replaced")
+        close(sessionID: sessionID)
+    }
+
     func close(sessionID: String) {
         let removed = sessions.removeValue(forKey: sessionID)
         removed?.shutdown()

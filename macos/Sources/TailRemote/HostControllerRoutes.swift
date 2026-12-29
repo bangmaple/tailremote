@@ -212,7 +212,7 @@ extension HostController {
     }
 
     @inline(never)
-    private func parseOffer(_ req: HostRequest) throws -> ParsedOffer {
+    private func parseOffer(_ req: HostRequest, ai: Bool) throws -> ParsedOffer {
         PlatformPower.wakeDisplay()
         let o = try JSONObject.decode(req.body)
         guard let sdp = o["sdp"] as? String,
@@ -224,7 +224,8 @@ extension HostController {
         guard let display = displays.resolve(displayID) else {
             throw PlatformError("This display is unavailable.", status: 404)
         }
-        guard Self.supportedFrameRates.contains(fps) else {
+        // An AI only needs a few pictures a second and asks for 10.
+        guard Self.supportedFrameRates.contains(fps) || (ai && fps == 10) else {
             throw PlatformError("Unsupported frame rate.", status: 400)
         }
         let maxBitrateMbps = try JSONObject.optInt(o, "maxBitrateMbps")
@@ -268,7 +269,7 @@ extension HostController {
         var reserved: String?
         do {
             let agent = try parseAgent(req)
-            let parsed = try parseOffer(req)
+            let parsed = try parseOffer(req, ai: agent != nil)
             let hostIPs: [String]
             let viewer: TSAccess.Node?
             if req.direct {
@@ -356,7 +357,7 @@ extension HostController {
     }
 
     func stopAI() throws {
-        if let id = try ai.stop() { media.close(sessionID: id) }
+        if let id = try ai.stop() { media.endAI(sessionID: id) }
         onAIChanged?()
     }
 
@@ -369,14 +370,14 @@ extension HostController {
                 throw PlatformError("Invalid AI request.", status: 400)
             }
             guard !req.direct || mode == .off else { throw PlatformError("Tailnet access required.", status: 403) }
-            if let id = try ai.setMode(mode) { media.close(sessionID: id) }
+            if let id = try ai.setMode(mode) { media.endAI(sessionID: id) }
         } else {
             switch body["do"] as? String {
             case "allow", "deny":
                 guard let id = body["id"] as? String else { throw PlatformError("Invalid AI request.", status: 400) }
                 let result = try ai.decide(id: id, allow: body["do"] as? String == "allow")
                 if let allowed = result.allowed { media.showPicture(sessionID: allowed) }
-                if let ended = result.ended { media.close(sessionID: ended) }
+                if let ended = result.ended { media.endAI(sessionID: ended) }
             case "pause": ai.setPaused(true)
             case "resume": ai.setPaused(false)
             case "stop": try stopAI()

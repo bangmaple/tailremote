@@ -230,7 +230,7 @@ final class AIRouteTests: XCTestCase {
             "m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "c=IN IP4 0.0.0.0", "a=mid:1", "a=sctp-port:5000", "",
         ].joined(separator: "\r\n")
         var body: [String: Any] = ["sdp": sdp, "displayID": display, "fps": 60, "audio": false, "clientId": clientID]
-        if let agent { body["agent"] = agent }
+        if let agent { body.merge(["agent": agent, "fps": 10, "showCursor": true]) { _, new in new } }
         return body
     }
 
@@ -319,6 +319,17 @@ final class AIRouteTests: XCTestCase {
         XCTAssertEqual(stopped.json["mode"] as? String, "off")
         XCTAssertTrue(stopped.json["session"] is NSNull)
         XCTAssertFalse(host.media.isAISession(id))
+        let afterStep = try await call(host, "POST", "/api/ai/step", ["session": id, "text": "x"], from: ai)
+        XCTAssertEqual(afterStep.status, 404)
+        let afterAsk = try await call(host, "POST", "/api/ai/ask", ["session": id, "text": "x"], from: ai)
+        XCTAssertEqual(afterAsk.status, 404)
+
+        _ = try host.ai.setMode(.on)
+        let again = try await call(host, "POST", "/api/offer", offer("ai-1", agent: "Claude", display: display), from: ai)
+        let second = try XCTUnwrap(again.json["sessionID"] as? String)
+        let deleted = try await call(host, "DELETE", "/api/sessions/\(second)", from: ai)
+        XCTAssertEqual(deleted.status, 200)
+        XCTAssertNil(host.ai.sessionID)
     }
 
     func testSettingsPageIsServed() {
