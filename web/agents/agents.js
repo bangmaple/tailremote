@@ -211,14 +211,12 @@ function start() {
     ]));
     if (loaded) {
       const problems = failed.join(' ');
+      // Only this computer can be turned on from here, and only when no other one has something to show.
+      const off = !sessions.length && /^Turned off/.test(problems);
       $('listState').textContent = problems || (sessions.length ? 'No match' : 'No conversations');
-      if (/Turned off/.test(problems)) {
-        const link = element('a', '', 'Open settings');
-        link.href = '/settings/';
-        link.target = '_blank';
-        $('listState').append(' ', link);
-      }
-      $('listState').hidden = !problems && groups.length > 0;
+      $('off').hidden = !off;
+      $('filters').hidden = off;
+      $('listState').hidden = off || (!problems && groups.length > 0);
     }
   }
 
@@ -256,35 +254,32 @@ function start() {
     if (found && !attached && found.agent !== 'claude') $('terminal').textContent = 'Terminal';
   }
 
-  /** Each computer loads by itself, so one that is off does not hold up the others. */
+  /** Draws after every answer: a computer that is off takes 15 s to fail and must not hold up the others. */
   async function loadList() {
     $('reload').disabled = true;
     const hosts = ['', ...others()];
-    const results = await Promise.allSettled(hosts.map(async (host) => {
-      const [{ agents }, list] = await Promise.all([request('/api/agents', null, host), request('/api/agents/sessions', null, host)]);
-      return cleanReply(agents, list.sessions, host);
-    }));
-    catalog = new Map();
-    failed = [];
-    sessions = [];
-    results.forEach(({ status, value, reason }, index) => {
-      const host = hosts[index];
-      if (status === 'rejected') {
-        failed.push(host ? `${new URL(host).hostname}: ${reason.message}` : reason.message);
-        return;
+    const values = hosts.map((host) => catalog.get(host));
+    const errors = [];
+    await Promise.all(hosts.map(async (host, index) => {
+      try {
+        const [{ agents }, list] = await Promise.all([request('/api/agents', null, host), request('/api/agents/sessions', null, host)]);
+        values[index] = cleanReply(agents, list.sessions, host);
+      } catch (error) {
+        values[index] = undefined;
+        errors[index] = host ? `${new URL(host).hostname}: ${error.message}` : error.message;
       }
-      catalog.set(host, value);
-      sessions.push(...value.sessions);
-    });
-    sessions.sort((a, b) => b.updated - a.updated);
-    loaded = true;
-    const local = catalog.get('');
-    $('installed').textContent = (local?.agents || []).map((id) =>
-      `${NAMES[id] || id}${id === 'claude' && local.profiles.length > 1 ? ` (${local.profiles.length} profiles)` : ''}`).join(', ');
-    $('new').hidden = ![...catalog.values()].some(({ agents }) => agents.length);
-    drawList();
-    drawTitle();
-    drawTabs();
+      if (!index) loaded = true;
+      catalog = new Map(hosts.flatMap((name, i) => (values[i] ? [[name, values[i]]] : [])));
+      failed = errors.filter(Boolean);
+      sessions = [...catalog.values()].flatMap((value) => value.sessions).sort((x, y) => y.updated - x.updated);
+      const local = catalog.get('');
+      $('installed').textContent = (local?.agents || []).map((id) =>
+        `${NAMES[id] || id}${id === 'claude' && local.profiles.length > 1 ? ` (${local.profiles.length} profiles)` : ''}`).join(', ');
+      $('new').hidden = ![...catalog.values()].some(({ agents }) => agents.length);
+      drawList();
+      drawTitle();
+      drawTabs();
+    }));
     $('reload').disabled = false;
   }
 
@@ -469,6 +464,18 @@ function start() {
     else term.focus();
   };
 
+  $('turnOn').onclick = async () => {
+    $('turnOn').disabled = true;
+    $('offState').textContent = '';
+    try {
+      await request('/api/settings', { agents: true });
+      await loadList();
+    } catch (error) {
+      $('offState').textContent = error.message;
+    } finally {
+      $('turnOn').disabled = false;
+    }
+  };
   $('reload').onclick = () => { loadList(); if (current && !attached) open(); };
   $('older').onclick = () => loadMessages(false);
   $('search').oninput = drawList;

@@ -30,6 +30,12 @@
         </select>
       </div>
       <p id="listState" role="status">Loading</p>
+      <section id="off" hidden>
+        <h2>AI agents are turned off on this computer</h2>
+        <p>Turned on, every device that can connect to this computer can read the agent conversations here, start new ones and type into them.</p>
+        <button id="turnOn" class="textButton" type="button">Turn on</button>
+        <p id="offState" role="alert"></p>
+      </section>
       <div id="sessions"></div>
     </aside>
     <main id="chat" aria-label="Conversation">

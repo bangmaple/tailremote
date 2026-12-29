@@ -96,6 +96,13 @@ struct Viewer: UIViewRepresentable {
             decisionHandler(action.shouldPerformDownload ? .download : .allow)
         }
 
+        // A link for a new tab does nothing by itself in here. decidePolicyFor has already refused other sites.
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                     for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            if let url = action.request.url { UIApplication.shared.open(url) }
+            return nil
+        }
+
         func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
             download.delegate = self
         }

@@ -43,6 +43,9 @@ button, input, select { font: inherit; color: inherit; }
 .session[aria-current] { background: var(--surface); box-shadow: inset 2px 0 var(--accent); }
 .session strong { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session span { color: var(--faint); font-size: 12px; }
+#off { padding: 32px 24px; font-size: 16px; }
+#off p { margin: 8px 0 20px; color: var(--faint); }
+#turnOn { min-height: 48px; padding: 0 24px; border-color: var(--accent); background: #2563eb; color: #fff; font-weight: 600; }
 #toList { display: none; }
 #chat header > div { flex: 1; }
 .textButton, #keys button, dialog button { min-height: 40px; padding: 0 12px; flex: none; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); cursor: pointer; }
