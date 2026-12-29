@@ -16,7 +16,8 @@ export function createVoice({ language, say, send, poll }) {
   let pending = '';
   let sendTimer = 0;
   let pollTimer = 0;
-  let speaking = false;
+  // Utterances not finished yet; speechSynthesis.pending leaves out the one being read.
+  let speaking = 0;
   let seen = '';
   let warned = false;
   let round = 0;
@@ -65,12 +66,14 @@ export function createVoice({ language, say, send, poll }) {
   }
 
   function read(text) {
-    speaking = true;
+    speaking++;
+    const mine = round;
     recognition?.abort();
     const utterance = new SpeechSynthesisUtterance(text.replace(/```[\s\S]*?```/g, ' … ').slice(0, 1500));
     utterance.lang = language();
     utterance.onend = utterance.onerror = () => {
-      speaking = window.speechSynthesis.pending;
+      if (mine !== round) return;
+      speaking--;
       listen();
     };
     window.speechSynthesis.speak(utterance);
@@ -95,7 +98,7 @@ export function createVoice({ language, say, send, poll }) {
     on = false;
     round++;
     pending = '';
-    speaking = false;
+    speaking = 0;
     clearTimeout(sendTimer);
     clearTimeout(pollTimer);
     recognition?.abort();

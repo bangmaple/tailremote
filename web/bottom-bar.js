@@ -308,10 +308,18 @@ export function installBottomBar({
     layer.src = '/agents/';
     layer.allow = 'microphone';
     layer.title = t('bar.agents');
+    // Host audio would be heard by the layer's voice mode and sent to the agent as speech.
+    const video = $('screen');
+    const wasMuted = video.muted;
+    const hush = () => { if (!video.muted) video.muted = true; };
+    video.addEventListener('volumechange', hush);
+    hush();
     const onMessage = (event) => {
       if (event.source !== layer.contentWindow || event.origin !== location.origin || event.data !== 'agents-close') return;
       window.removeEventListener('message', onMessage);
       layer.remove();
+      video.removeEventListener('volumechange', hush);
+      video.muted = wasMuted;
     };
     window.addEventListener('message', onMessage);
     document.body.append(layer);
