@@ -21,9 +21,14 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
@@ -59,7 +64,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends Activity implements AiWatch.Screen {
     private static final int PICK_FILES = 1;
     private static final int ASK_MEDIA = 2;
     // The same neutrals as the page the viewer shows.
@@ -86,6 +91,14 @@ public final class MainActivity extends Activity {
     private String defaults = "";
     /** The computer whose settings screen is open, so that Back returns to the list. */
     private boolean inDevice;
+    private AiWatch ai;
+    /** The Devices list while it is on screen, for the AI questions. */
+    private Grid devices;
+    private float scale;
+    private float mouseX;
+    private float mouseY;
+    /** A real Back button on the mouse reached the page, so its Back key is not a right click. */
+    private boolean mouseBackButton;
 
     @Override
     protected void attachBaseContext(android.content.Context base) {
@@ -124,13 +137,46 @@ public final class MainActivity extends Activity {
             return view.onApplyWindowInsets(insets);
         });
         setContentView(root);
-        if (Build.VERSION.SDK_INT >= 33) {
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, this::goBack);
-        }
+        ai = new AiWatch(this, this);
+        scale = textScale();
         showAddress();
     }
 
-    // Android 12 and older; newer versions use the callback registered in onCreate.
+    @Override
+    protected void onResume() {
+        super.onResume();
+        ai.resume();
+    }
+
+    @Override
+    protected void onPause() {
+        ai.pause();
+        super.onPause();
+    }
+
+    /** A tapped notification leads to the questions; a session on screen stays. */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (Intent.ACTION_VIEW.equals(intent.getAction()) && !inSession()) showAddress();
+    }
+
+    private float textScale() {
+        return getResources().getDisplayMetrics().density * getResources().getConfiguration().fontScale;
+    }
+
+    /** Size and rotation changes lay out by themselves; only a new density or text size needs new views. */
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        if (scale == textScale()) return;
+        scale = textScale();
+        if (web != null) return;
+        if (devices != null) showAddress();
+        else showSettings();
+    }
+
+    // The manifest turns the newer back callback off, so that a Back key still says which device sent it.
     @SuppressLint("GestureBackNavigation")
     @Override
     public void onBackPressed() {
@@ -156,7 +202,7 @@ public final class MainActivity extends Activity {
     private void showAddress() {
         closeWeb();
         favoritesOnly = false;
-        LinearLayout home = new LinearLayout(this);
+        LinearLayout home = column(960);
         home.setOrientation(LinearLayout.VERTICAL);
         home.setBackgroundColor(PAGE);
         home.setPadding(dp(16), dp(16), dp(16), dp(16));
@@ -215,8 +261,7 @@ public final class MainActivity extends Activity {
         home.addView(row, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout tabs = new LinearLayout(this);
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
+        Grid list = new Grid(this);
         for (boolean favorites : new boolean[] {false, true}) {
             Button tab = new Button(this, null, android.R.attr.borderlessButtonStyle);
             tab.setAllCaps(false);
@@ -234,8 +279,22 @@ public final class MainActivity extends Activity {
         home.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         home.addView(bottomBar(false));
         inDevice = false;
-        root.addView(home, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(home, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER_HORIZONTAL));
+        devices = list;
         fillList(tabs, list);
+        ai.now();
+    }
+
+    /** A vertical screen that stops growing wider than `max` dp on a large window. */
+    private LinearLayout column(int max) {
+        return new LinearLayout(this) {
+            @Override
+            protected void onMeasure(int widthSpec, int heightSpec) {
+                int width = Layouts.width(MeasureSpec.getSize(widthSpec),
+                        getResources().getConfiguration().screenHeightDp, dp(max));
+                super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightSpec);
+            }
+        };
     }
 
     private View bottomBar(boolean settings) {
@@ -269,14 +328,14 @@ public final class MainActivity extends Activity {
         list.setOrientation(LinearLayout.VERTICAL);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
-        LinearLayout page = new LinearLayout(this);
+        LinearLayout page = column(640);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(PAGE);
         page.setPadding(dp(16), dp(16), dp(16), dp(16));
         page.addView(heading);
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         page.addView(bottomBar(true));
-        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(page, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER_HORIZONTAL));
         return list;
     }
 
@@ -408,7 +467,7 @@ public final class MainActivity extends Activity {
         return path != null && (path.startsWith("/agents") || path.startsWith("/settings"));
     }
 
-    private void fillList(LinearLayout tabs, LinearLayout list) {
+    private void fillList(LinearLayout tabs, Grid list) {
         for (int i = 0; i < 2; i++) {
             boolean chosen = favoritesOnly == (i == 1);
             ((Button) tabs.getChildAt(i)).setTextColor(chosen ? INK : FAINT);
@@ -469,9 +528,6 @@ public final class MainActivity extends Activity {
         card.addView(texts, middle);
         card.addView(state);
         card.addView(more, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
-        layout.topMargin = dp(8);
-        card.setLayoutParams(layout);
         card.setOnClickListener(v -> connect(computer.address));
         View.OnClickListener menu = v -> showMenu(more, computer, changed);
         more.setOnClickListener(menu);
@@ -484,7 +540,149 @@ public final class MainActivity extends Activity {
             boolean online = answers(origin);
             runOnUiThread(() -> showState(state, online));
         }).start();
-        return card;
+        LinearLayout whole = new LinearLayout(this);
+        whole.setOrientation(LinearLayout.VERTICAL);
+        ViewGroup.MarginLayoutParams layout = new ViewGroup.MarginLayoutParams(-1, -2);
+        layout.topMargin = dp(8);
+        whole.setLayoutParams(layout);
+        whole.setTag(origin);
+        whole.addView(card, new LinearLayout.LayoutParams(-1, -2));
+        showPrompt(whole, computer);
+        return whole;
+    }
+
+    /** The waiting AI session or question under its computer, with Deny and Allow. */
+    private void showPrompt(LinearLayout whole, Computers.Computer computer) {
+        if (whole.getChildCount() > 1) whole.removeViewAt(1);
+        Ai.Prompt prompt = ai.prompt((String) whole.getTag());
+        if (prompt == null) return;
+        TextView text = new TextView(this);
+        text.setText(AiWatch.text(this, prompt));
+        text.setTextColor(INK);
+        text.setTextSize(14);
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setGravity(Gravity.END);
+        long shown = SystemClock.uptimeMillis();
+        for (boolean allow : new boolean[] {false, true}) {
+            Button button = new Button(this, null, android.R.attr.borderlessButtonStyle);
+            button.setAllCaps(false);
+            button.setText(allow ? R.string.allow : R.string.deny);
+            button.setTextColor(INK);
+            button.setBackground(pressable(outlined()));
+            button.setFilterTouchesWhenObscured(true);
+            // Enter alone never answers.
+            button.setOnKeyListener((v, code, event) ->
+                    code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER);
+            button.setOnClickListener(v -> {
+                // The question may have appeared under a finger that meant something else.
+                if (SystemClock.uptimeMillis() - shown > 700) ai.answer(computer, prompt, allow);
+            });
+            LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-2, dp(48));
+            layout.leftMargin = dp(8);
+            buttons.addView(button, layout);
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(12), dp(12), dp(12));
+        box.setBackground(outlined());
+        box.addView(text);
+        box.addView(buttons, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
+        layout.topMargin = dp(4);
+        whole.addView(box, layout);
+    }
+
+    @Override
+    public boolean inSession() {
+        return web != null && !isHostPage(address);
+    }
+
+    @Override
+    public boolean showsPrompts() {
+        return devices != null;
+    }
+
+    @Override
+    public List<Computers.Computer> computers() {
+        return loadComputers();
+    }
+
+    @Override
+    public void changed(String origin) {
+        if (devices == null) return;
+        for (int i = 0; i < devices.getChildCount(); i++) {
+            View whole = devices.getChildAt(i);
+            if (!origin.equals(whole.getTag())) continue;
+            for (Computers.Computer computer : loadComputers()) {
+                if (origin.equals(Address.origin(computer.address))) showPrompt((LinearLayout) whole, computer);
+            }
+        }
+    }
+
+    @Override
+    public void failed() {
+        toast(getString(R.string.answer_failed));
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (!inSession()) return super.dispatchKeyEvent(event);
+        View page = fullscreen != null ? fullscreen : web;
+        switch (Controls.route(event.getKeyCode(), event.getSource())) {
+            case PAGE:
+                page.dispatchKeyEvent(event);
+                return true;
+            case SELECT:
+                page.dispatchKeyEvent(new KeyEvent(event.getDownTime(), event.getEventTime(), event.getAction(),
+                        KeyEvent.KEYCODE_BUTTON_SELECT, event.getRepeatCount(), event.getMetaState(),
+                        event.getDeviceId(), 0, event.getFlags(), event.getSource()));
+                return true;
+            case MOUSE_BACK:
+                // Decided on release: by then a real Back button has also arrived as a mouse button.
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) mouseBackButton = false;
+                if (event.getAction() == KeyEvent.ACTION_UP) {
+                    if (!mouseBackButton && !event.isCanceled()) rightClick();
+                    mouseBackButton = false;
+                }
+                return true;
+            default:
+                return super.dispatchKeyEvent(event);
+        }
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (!inSession()) return super.dispatchGenericMotionEvent(event);
+        watchMouse(event);
+        if (!event.isFromSource(InputDevice.SOURCE_CLASS_JOYSTICK)) return super.dispatchGenericMotionEvent(event);
+        // Taken here, so that Android makes no D-pad keys out of the sticks and moves no focus.
+        (fullscreen != null ? fullscreen : web).dispatchGenericMotionEvent(event);
+        return true;
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (inSession()) watchMouse(event);
+        return super.dispatchTouchEvent(event);
+    }
+
+    private void watchMouse(MotionEvent event) {
+        if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) return;
+        mouseX = event.getX();
+        mouseY = event.getY();
+        if ((event.getButtonState() & MotionEvent.BUTTON_BACK) != 0) mouseBackButton = true;
+    }
+
+    /** A secondary button click where the pointer last was. In script: Android ignores a made-up one. */
+    private void rightClick() {
+        int[] at = new int[2];
+        web.getLocationInWindow(at);
+        float density = getResources().getDisplayMetrics().density;
+        web.evaluateJavascript("((x,y)=>{const e=document.elementFromPoint(x,y);if(!e)return;"
+                + "for(const [t,b] of [['pointerdown',2],['mousedown',2],['pointerup',0],['mouseup',0],['contextmenu',0]])"
+                + "e.dispatchEvent(new (t.startsWith('pointer')?PointerEvent:MouseEvent)(t,{bubbles:true,cancelable:true,"
+                + "pointerType:'mouse',button:2,buttons:b,clientX:x,clientY:y}))})("
+                + (mouseX - at[0]) / density + "," + (mouseY - at[1]) / density + ")", null);
     }
 
     private void showState(TextView view, boolean online) {
@@ -594,6 +792,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openWeb(String target) {
+        devices = null;
         root.removeAllViews();
         address = target;
         web = new WebView(this);
@@ -615,6 +814,7 @@ public final class MainActivity extends Activity {
 
     private void closeWeb() {
         leaveFullscreen();
+        devices = null;
         root.removeAllViews();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (web != null) web.destroy();
@@ -626,6 +826,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         closeWeb();
+        ai.close();
         super.onDestroy();
     }
 
@@ -678,6 +879,7 @@ public final class MainActivity extends Activity {
     public void onRequestPermissionsResult(int code, String[] names, int[] results) {
         super.onRequestPermissionsResult(code, names, results);
         if (code == ASK_MEDIA) answerMedia();
+        if (code == AiWatch.ASK_NOTIFY) ai.say();
     }
 
     private static String androidPermission(String resource) {

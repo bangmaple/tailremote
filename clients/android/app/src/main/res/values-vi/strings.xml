@@ -50,4 +50,10 @@
     <string name="optimize">Tối ưu cho</string>
     <string name="game">Chơi game</string>
     <string name="desktop">Làm việc</string>
+    <string name="ai_channel">Câu hỏi từ AI</string>
+    <string name="ai_wants">%1$s muốn điều khiển máy này</string>
+    <string name="ai_asks">%1$s hỏi: %2$s</string>
+    <string name="allow">Cho phép</string>
+    <string name="deny">Từ chối</string>
+    <string name="answer_failed">Chưa trả lời được. Hãy thử lại.</string>
 </resources>
