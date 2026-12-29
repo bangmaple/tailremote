@@ -7,6 +7,7 @@
 #include <tailrtc.h>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -69,8 +70,15 @@ public:
     bool expired() const;
     void displayChanged();
     void sendMessage(const std::string& text);
+    void closeSession(); // stops input and video now; safe to repeat
     void sendBinary(const uint8_t* data, size_t len);
     void sendBinary(const std::vector<uint8_t>& data);
+    // False drops the input frame. Set before answer(); runs on the data channel thread.
+    using InputFilter = std::function<bool(const uint8_t* data, size_t len, bool buttonHeld)>;
+    void setInputFilter(InputFilter filter) { inputFilter_ = std::move(filter); }
+    void setInputBlocked(bool blocked) { input_.setBlocked(blocked); }
+    // While held, no video is sent.
+    void setVideoHeld(bool held);
 
 private:
     friend struct SessionBitrateTestAccess;
@@ -81,7 +89,6 @@ private:
     static void onDataChannelOpenCb(void* ud, const char* label);
     static void onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len);
 
-    void closeSession();
     void configureStream(int fps, int maxBitrate);
     void startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy, bool hdr = false);
     void syncAudioLocked(bool wantAudio);
@@ -98,6 +105,8 @@ private:
 
     int fps_, maxBitrate_, startBitrate_;
     std::atomic_bool offered_{false};
+    std::atomic_bool videoHeld_{false};
+    InputFilter inputFilter_;
     bool rateConfigured_ = false;
     std::string remoteIceUfrag_;
     std::string remoteIcePwd_;

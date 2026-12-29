@@ -246,7 +246,7 @@ void Input::receiveBinary(const uint8_t* data, size_t len) {
     if (!data || len == 0) return;
     const uint8_t tag = data[0];
     std::lock_guard lock(mutex_);
-    if (closed_) return;
+    if (closed_ || blocked_) return;
     if (!sink_ && syncDesktop()) {
         stylus_.notifyDesktopChanged();
     }
@@ -377,6 +377,11 @@ void Input::releaseLocked() {
     wheelY_ = 0.0;
     magnifyActive_ = false;
     magnifyAccum_ = 0.0;
+}
+void Input::setBlocked(bool blocked) {
+    std::lock_guard lock(mutex_);
+    if (blocked && !blocked_) releaseLocked();
+    blocked_ = blocked;
 }
 void Input::release() {
     std::lock_guard lock(mutex_);

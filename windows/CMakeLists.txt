@@ -128,6 +128,8 @@ endif()
 add_library(host STATIC
   host/DisplayModes.cpp
   host/transfer/DropTargetProbe.cpp
+  host/AiControl.cpp
+  host/AiRoutes.cpp
   host/Host.cpp
   host/HostAuth.cpp
   host/HostRoutes.cpp
@@ -222,6 +224,10 @@ if(TAILREMOTE_BUILD_TESTS)
   add_executable(test_json tests/test_json.cpp host/json/Json.cpp)
   target_include_directories(test_json PRIVATE host host/json)
   add_test(NAME test_json COMMAND test_json)
+
+  add_executable(test_ai_control tests/test_ai_control.cpp host/AiControl.cpp host/json/Json.cpp)
+  target_include_directories(test_ai_control PRIVATE host host/json)
+  add_test(NAME test_ai_control COMMAND test_ai_control)
 
   add_executable(test_capture_fit tests/test_capture_fit.cpp)
   target_include_directories(test_capture_fit PRIVATE host)

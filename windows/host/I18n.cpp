@@ -153,7 +153,14 @@ constexpr char kEnBlob[] =
     "Virtual Display Error\0"
     "Could not set up virtual display: {error}\0"
     "Direct network couldn’t start on this port.\0"
-    "Tailscale connection hit an unexpected issue.\0";
+    "Tailscale connection hit an unexpected issue.\0"
+    "AI control: {mode}\0"
+    "off\0"
+    "ask\0"
+    "on\0"
+    "AI: {name}, {state}\0"
+    "Stop\0"
+    "{name} started controlling this computer.\0";
 
 #include "I18nLocales.inc"
 

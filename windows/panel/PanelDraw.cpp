@@ -16,10 +16,10 @@ static void drawControl(int id) {
 
     if (id == SectionLabel || id == HostLabel || id == HintLabel ||
         id == DirectTitle || id == DirectSubtitle || id == NoInterface ||
-        id == PeersTitle || id == EmptyLabel) {
+        id == PeersTitle || id == EmptyLabel || id == AiStatus) {
         IDWriteTextFormat *fmt = id == HostLabel || id == DirectTitle         ? fmtHost.Get()
                                  : id == SectionLabel || id == PeersTitle    ? fmtMedium.Get()
-                                 : id == DirectSubtitle || id == NoInterface ? fmtSmall.Get()
+                                 : id == DirectSubtitle || id == NoInterface || id == AiStatus ? fmtSmall.Get()
                                                                                         : fmtRegular.Get();
         bool isErrHint = (id == HintLabel && model.url.empty() && !model.networkError.empty()) ||
                          (id == DirectSubtitle && !model.directError.empty());
@@ -28,7 +28,7 @@ static void drawControl(int id) {
                                                                                            : muted;
         bool wrapHint = (id == HintLabel && bh > px(22));
         drawText(controls[id].text, fmt, 0.0f, 0.0f, float(bw), float(bh), col,
-                 DWRITE_TEXT_ALIGNMENT_LEADING, false, wrapHint);
+                 id == AiStatus ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING, false, wrapHint);
     } else if (id == TabTailscale || id == TabDirect) {
         bool isTs = (id == TabTailscale);
         bool selected = (isTs && shareTab == ShareTab::Tailscale) || (!isTs && shareTab == ShareTab::Direct);
@@ -94,8 +94,8 @@ static void drawControl(int id) {
         COLORREF fg = (hot || pressed) ? theme.accentHover : accent;
         drawText(controls[id].text, fmtRegular.Get(), 0.0f, 0.0f, float(bw), float(bh), fg,
                  DWRITE_TEXT_ALIGNMENT_LEADING, hot || pressed, bh > px(22));
-    } else if (id == TsCopyAiBtn || id == DirCopyAiBtn) {
-        const bool isCopied = (id == TsCopyAiBtn) ? tsAiCopied : dirAiCopied;
+    } else if (id == TsCopyAiBtn || id == DirCopyAiBtn || id == AiStop) {
+        const bool isCopied = id == TsCopyAiBtn ? tsAiCopied : id == DirCopyAiBtn && dirAiCopied;
         COLORREF fill = isCopied ? goodPill
                         : pressed ? tint
                         : hot     ? btnHover
@@ -614,6 +614,8 @@ void paint() {
                       pxf(float(devicesCardHeight())), pxf(14.0f), card, line, borderAlpha);
 
         drawControl(SectionLabel);
+        drawControl(AiStatus);
+        drawControl(AiStop);
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
         rt->PushAxisAlignedClip(D2D1::RectF(0, float(px(82)-scrollY), float(client.right),
                                             pxf(82 + cardH)-scrollY), D2D1_ANTIALIAS_MODE_ALIASED);

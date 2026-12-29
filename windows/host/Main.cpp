@@ -38,6 +38,7 @@ NOTIFYICONDATAW icon{sizeof(icon)};
 constexpr UINT tray = WM_APP + 1;
 constexpr UINT msgStartupWarning = WM_APP + 2;
 constexpr UINT msgOpenPanel = WM_APP + 3;
+constexpr UINT msgAiStarted = WM_APP + 4;
 constexpr wchar_t kPanelWindowClass[] = L"TailRemote.NativePanel";
 constexpr wchar_t kPanelPortProp[] = L"TailRemote.ApiPort";
 UINT taskbarCreatedMsg = 0;
@@ -61,6 +62,7 @@ struct TrayUpdateState {
 
 std::mutex trayUpdateMutex;
 TrayUpdateState trayUpdateState;
+std::wstring aiStartedText; // guarded by trayUpdateMutex
 
 uint16_t trayApiPort() {
     static const uint16_t cached = []() -> uint16_t {
@@ -78,9 +80,10 @@ uint16_t trayApiPort() {
     return cached;
 }
 
-bool fetchTrayUpdateState(TrayUpdateState& out) {
+// GET from the local host with the local key; an empty document when it does not answer.
+tv::JsonDoc trayGet(const wchar_t* path) {
     const uint16_t port = trayApiPort();
-    std::wstring headers = L"Origin: http://127.0.0.1:" + std::to_wstring(port) + L"\r\n";
+    std::wstring headers = L"Origin: http://127.0.0.1:" + std::to_wstring(port) + L"\r\nX-TailRemote: 1\r\n";
     if (const std::string localKey = tv::settings::readLocalKey(); !localKey.empty()) {
         headers += tv::settings::kLocalKeyHeaderW;
         headers += L": ";
@@ -89,13 +92,17 @@ bool fetchTrayUpdateState(TrayUpdateState& out) {
     }
     tv::http::RequestOptions opts;
     opts.method = L"GET";
-    opts.path = L"/api/status";
+    opts.path = path;
     opts.headers = headers.c_str();
     opts.maxBytes = 256 * 1024;
     opts.shouldCancel = [] { return quitting.load(); };
     auto resp = tv::http::requestDirect(L"127.0.0.1", port, opts, 500, 500, 500, 1000);
-    if (!resp.transportOk || resp.truncated || resp.status != 200) return false;
-    auto doc = tv::JsonDoc::parse(resp.body);
+    if (!resp.transportOk || resp.truncated || resp.status != 200) return {};
+    return tv::JsonDoc::parse(resp.body);
+}
+
+bool fetchTrayUpdateState(TrayUpdateState& out) {
+    auto doc = trayGet(L"/api/status");
     if (!doc) return false;
     auto u = doc.root()["update"];
     if (!u.isObject()) return false;
@@ -128,6 +135,28 @@ void pollUpdateStateLoop() {
             trayUpdateState = std::move(next);
         }
         sleepInterruptible(inFlight ? 2000 : 15000);
+    }
+}
+
+// Best effort: a notification when an AI session appears.
+void pollAiLoop(HWND window) {
+    std::string last;
+    while (!quitting) {
+        sleepInterruptible(2000);
+        if (quitting) break;
+        auto doc = trayGet(L"/api/ai");
+        if (!doc) continue;
+        auto run = doc.root()["session"];
+        const std::string id = run.isObject() ? run.str("id") : std::string();
+        if (id == last) continue;
+        last = id;
+        if (id.empty()) continue;
+        {
+            std::lock_guard lock(trayUpdateMutex);
+            aiStartedText = tv::i18n::format(tv::i18n::tr(tv::resolvedLanguage(), tv::i18n::Key::AiStartedFmt),
+                                             L"{name}", tv::i18n::toWide(run.str("name")));
+        }
+        PostMessageW(window, msgAiStarted, 0, 0);
     }
 }
 
@@ -381,6 +410,18 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     if (msg == msgOpenPanel) { panel(); return 0; }
+    if (msg == msgAiStarted) {
+        NOTIFYICONDATAW balloon = icon;
+        balloon.uFlags = NIF_INFO;
+        balloon.dwInfoFlags = NIIF_INFO;
+        wcscpy_s(balloon.szInfoTitle, L"TailRemote");
+        {
+            std::lock_guard lock(trayUpdateMutex);
+            wcsncpy_s(balloon.szInfo, aiStartedText.c_str(), _TRUNCATE);
+        }
+        Shell_NotifyIconW(NIM_MODIFY, &balloon);
+        return 0;
+    }
     if (msg == tray && l == WM_LBUTTONUP) { panel(); return 0; }
     if (msg == tray && l == WM_RBUTTONUP) {
         auto lang = tv::resolvedLanguage();
@@ -540,6 +581,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
     std::thread host;
     std::thread bridge;
     std::thread updatePoller(pollUpdateStateLoop);
+    std::thread aiPoller(pollAiLoop, window);
     if (serviceMode) bridge = std::thread(tv::runWgcTrayBridgeServer, std::cref(quitting));
     if (!serviceMode) {
         host = std::thread([&]{
@@ -593,6 +635,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
     if (serviceStartup.joinable()) serviceStartup.join();
     finishClosingPanelForQuit();
     if (updatePoller.joinable()) updatePoller.join();
+    if (aiPoller.joinable()) aiPoller.join();
     if (bridge.joinable()) bridge.join();
     if (host.joinable()) host.join();
     {

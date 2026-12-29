@@ -22,6 +22,9 @@ public:
     }
     void receiveBinary(const uint8_t* data, size_t len);
     void release();
+    // While blocked, frames are dropped; blocking releases every held key and button.
+    void setBlocked(bool blocked);
+    bool buttonHeld() { std::lock_guard lock(mutex_); return buttons_ != 0; }
     void close();
 private:
     void sendInputs(UINT count, INPUT* events);
@@ -44,6 +47,7 @@ private:
     uint32_t lastPointerSeq_ = 0;
     bool hasPointerSeq_ = false;
     bool closed_ = false;
+    bool blocked_ = false;
     double wheelX_ = 0.0;
     double wheelY_ = 0.0;
     bool magnifyActive_ = false;

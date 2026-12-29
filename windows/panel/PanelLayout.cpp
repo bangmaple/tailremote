@@ -281,6 +281,8 @@ void layout() {
 
     // Scrollable middle content (Share This PC + My Devices)
     putScrollable(SectionLabel, 22, 54, width - 44, 20);
+    putScrollable(AiStop, width - 22 - 56, 51, 56, 24);
+    putScrollable(AiStatus, width / 3, 55, width - width / 3 - 22 - (controls[AiStop].visible ? 64 : 0), 18);
 
     // Tailscale card controls (card x = 20..width-20, h = 120; QR = 88x88 with exact 16dip top/bottom/right)
     int cardTop = 82;
@@ -448,6 +450,23 @@ void render(bool forceLayout) {
         invalidateControl(QR);
         needLayout = true;
     }
+
+    const bool aiRunning = !model.aiState.empty();
+    std::wstring aiText;
+    if (aiRunning) {
+        aiText = tv::i18n::format(tv::i18n::format(T(tv::i18n::Key::AiSessionFmt), L"{name}", model.aiName),
+                                  L"{state}", tv::i18n::toWide(model.aiState));
+    } else if (!model.aiMode.empty()) {
+        aiText = tv::i18n::format(T(tv::i18n::Key::AiControlFmt), L"{mode}",
+                                  T(model.aiMode == "on"    ? tv::i18n::Key::AiModeOn
+                                    : model.aiMode == "ask" ? tv::i18n::Key::AiModeAsk
+                                                            : tv::i18n::Key::AiModeOff));
+    }
+    set(AiStatus, aiText);
+    set(AiStop, T(tv::i18n::Key::AiStop));
+    if (controls[AiStop].visible != aiRunning) needLayout = true;
+    showIfChanged(AiStop, aiRunning);
+    enableIfChanged(AiStop, aiRunning);
 
     set(HostLabel, model.name.empty() ? T(tv::i18n::Key::ThisPc) : model.name);
     std::wstring hintText;
