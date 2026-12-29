@@ -652,6 +652,7 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc/include"
   )
   target_compile_definitions(test_peers_auth PRIVATE
+    TR_TEST_WEB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../web"
     TAILREMOTE_VERSION="${TAILREMOTE_VERSION}"
     _GNU_SOURCE
   )

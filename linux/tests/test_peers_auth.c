@@ -381,7 +381,11 @@ int main(void) {
                 {true, false, true, "GET", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/messages?before=x", 400},
                 {true, false, true, "GET", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/messages", 404},
                 {true, false, true, "POST", "/api/agents/sessions", 404},
+                {false, false, false, "GET", "/agents", 200},
+                {false, false, false, "GET", "/agents/", 200},
+                {false, false, false, "GET", "/settings/", 200},
             };
+            snprintf(host->web_dir, sizeof(host->web_dir), "%s", TR_TEST_WEB_DIR);
             for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
                 atomic_store(&host->server_agents, cases[i].on);
                 uint16_t port = cases[i].direct ? direct_port : main_port;

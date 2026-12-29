@@ -659,9 +659,10 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
         return;
     }
 
-    if (strcmp(req->path, "/settings") == 0 || strcmp(req->path, "/settings/") == 0) {
+    bool settings_page = strcmp(req->path, "/settings") == 0 || strcmp(req->path, "/settings/") == 0;
+    if (settings_page || strcmp(req->path, "/agents") == 0 || strcmp(req->path, "/agents/") == 0) {
         char page[PATH_MAX];
-        snprintf(page, sizeof(page), "%s/settings/index.html", host->web_dir);
+        snprintf(page, sizeof(page), "%s/%s/index.html", host->web_dir, settings_page ? "settings" : "agents");
         if (tailhttp_send_file(conn, page, "text/html; charset=utf-8",
                                "Cache-Control: no-cache\r\nX-Frame-Options: DENY\r\n"
                                "Content-Security-Policy: frame-ancestors 'none'\r\n") != 0) {
