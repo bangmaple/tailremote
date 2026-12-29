@@ -114,10 +114,10 @@ struct ContentView: View {
                 // For pages without a bottom bar: older hosts, or a page that did not load.
                 if !pageHasBar {
                     Button { leaving = true } label: {
-                        Image("x").padding(10).background(.thinMaterial, in: Circle())
+                        // Not .opacity on the button: over the web view its taps then go to the page.
+                        Image("x").opacity(0.5).padding(10).background(.thinMaterial, in: Circle())
                     }
                     .accessibilityLabel("Disconnect")
-                    .opacity(0.5)
                     .padding(8)
                 }
             }
