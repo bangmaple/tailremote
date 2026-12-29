@@ -16,6 +16,9 @@ type Settings = {
   files: boolean
   agents: boolean
   agentsOrigins: string
+  maxViewers: number
+  kickAfter: number
+  sessions?: { id: string; address: string; seconds: number }[]
 }
 
 const switches = [
@@ -33,7 +36,7 @@ const limits = [
   ['maxBitrateMbps', 'Bandwidth', 'Mbps', [5, 10, 20, 30, 40, 50]],
 ] as const
 
-async function request(change?: Partial<Settings>): Promise<Settings> {
+async function request(change?: Partial<Settings> & { kick?: string }): Promise<Settings> {
   const reply = await fetch(
     '/api/settings',
     change && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) },
@@ -48,7 +51,7 @@ export default function App() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
-  function run(change?: Partial<Settings>) {
+  function run(change?: Partial<Settings> & { kick?: string }) {
     setSaving(true)
     setError('')
     request(change)
@@ -56,7 +59,16 @@ export default function App() {
       .catch((e: Error) => setError(e.message))
       .finally(() => setSaving(false))
   }
-  useEffect(() => run(), [])
+  useEffect(() => {
+    run()
+    // Only the device list changes by itself.
+    const timer = setInterval(() => {
+      request()
+        .then(({ sessions }) => setSettings((old) => old && { ...old, sessions }))
+        .catch(() => {})
+    }, 5000)
+    return () => clearInterval(timer)
+  }, [])
 
   return (
     <main className="mx-auto flex max-w-2xl flex-col gap-6 px-4 py-10">
@@ -76,6 +88,58 @@ export default function App() {
 
       {settings && (
         <>
+          <Card>
+            <CardHeader>
+              <CardTitle>Connected devices</CardTitle>
+              <CardDescription>A new device past the limit disconnects the oldest one.</CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-5">
+              {settings.sessions?.length ? (
+                settings.sessions.map((session) => (
+                  <div key={session.id} className="flex items-center justify-between gap-6">
+                    <div>
+                      <p className="text-sm">{session.address}</p>
+                      <p className="text-sm text-muted-foreground">
+                        Connected for {Math.floor(session.seconds / 60)} min {session.seconds % 60} s
+                      </p>
+                    </div>
+                    <Button variant="outline" disabled={saving} onClick={() => run({ kick: session.id })}>
+                      Disconnect
+                    </Button>
+                  </div>
+                ))
+              ) : (
+                <p className="text-sm text-muted-foreground">No device is connected.</p>
+              )}
+              {(
+                [
+                  ['maxViewers', 'Devices at once', [1, 2, 3, 4, 5, 6, 7, 8], ''],
+                  ['kickAfter', 'Disconnect a silent device after', [10, 20, 30], ' s'],
+                ] as const
+              ).map(([key, title, options, unit]) => (
+                <div key={key} className="flex items-center justify-between gap-6">
+                  <Label htmlFor={key}>{title}</Label>
+                  <Select
+                    value={String(settings[key])}
+                    disabled={saving}
+                    onValueChange={(value) => run({ [key]: Number(value) })}
+                  >
+                    <SelectTrigger id={key} className="w-32">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {options.map((n) => (
+                        <SelectItem key={n} value={String(n)}>
+                          {n + unit}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+
           <Card>
             <CardHeader>
               <CardTitle>Connected devices may use</CardTitle>

@@ -251,13 +251,24 @@ void tr_host_reap_stale_sessions(tr_host_t *host) {
             atomic_store(&s->startup_failed, true);
         }
         pthread_mutex_unlock(&s->media_mu);
-        if (atomic_load(&s->connected) && !atomic_load(&s->startup_failed)) continue;
+        bool silent = false;
+        if (atomic_load(&s->connected) && !atomic_load(&s->startup_failed)) {
+            tailrtc_stats_t stats;
+            tailrtc_get_stats(s->rtc, &stats);
+            int limit = atomic_load(&host->server_kick_after_s);
+            silent = stats.idle_ms >= (uint64_t)(limit ? limit : 30) * 1000;
+            if (!silent) continue;
+        }
         uint64_t disc = atomic_load(&s->disconnected_ms);
         bool expired = false;
         if (disc > 0) {
             expired = (now >= disc && (now - disc) >= TR_SESSION_REAP_DISCONN_MS);
         } else {
             expired = (now >= s->created_ms && (now - s->created_ms) >= TR_SESSION_CONNECT_TIMEOUT_MS);
+        }
+        if (silent) {
+            fprintf(stderr, "session %.6s: not heard from, disconnected\n", s->id);
+            expired = true;
         }
         if (atomic_load(&s->startup_failed)) {
             pthread_mutex_lock(&s->media_mu);

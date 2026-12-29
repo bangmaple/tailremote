@@ -599,6 +599,18 @@ bool tr_settings_apply_server(const tr_jv_t *obj, tr_server_settings_t *out) {
         if (tr_jv_bool(v, true)) next.off &= ~(1u << i);
         else next.off |= 1u << i;
     }
+    v = tr_jv_get(obj, "maxViewers");
+    if (v) {
+        int64_t n = tr_jv_is_int(v) ? tr_jv_i64(v, -1) : -1;
+        if (n < 1 || n > 8) return false;
+        next.max_viewers = (int)n;
+    }
+    v = tr_jv_get(obj, "kickAfter");
+    if (v) {
+        int64_t n = tr_jv_is_int(v) ? tr_jv_i64(v, -1) : -1;
+        if (n != 10 && n != 20 && n != 30) return false;
+        next.kick_after_s = (int)n;
+    }
     v = tr_jv_get(obj, "agents");
     if (v) {
         if (!tr_jv_is_bool(v)) return false;
@@ -620,6 +632,8 @@ void tr_settings_write_server(tr_jb_t *jb, const tr_server_settings_t *s) {
     for (int i = 0; i < TR_SERVER_SWITCH_COUNT; ++i) {
         tr_jb_kv_bool(jb, tr_server_switch_names[i], (s->off & (1u << i)) == 0);
     }
+    tr_jb_kv_int(jb, "maxViewers", s->max_viewers ? s->max_viewers : 4);
+    tr_jb_kv_int(jb, "kickAfter", s->kick_after_s ? s->kick_after_s : 30);
     tr_jb_kv_bool(jb, "agents", s->agents);
     tr_jb_kv_str(jb, "agentsOrigins", s->agents_origins);
 }

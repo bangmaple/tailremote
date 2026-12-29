@@ -60,6 +60,8 @@ typedef struct {
     int max_bitrate_mbps; /* 1..50; 0 = no limit */
     unsigned off;         /* TR_OFF_* */
     bool agents;          /* viewers may read AI agent conversations */
+    int max_viewers;      /* 1..8; 0 = 4 */
+    int kick_after_s;     /* 10, 20, 30 without hearing from a device; 0 = 30 */
     char agents_origins[1024]; /* other hosts' pages that may use the agent routes, space separated */
 } tr_server_settings_t;
 

@@ -2,12 +2,15 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 void tr_host_server_settings_set(tr_host_t *host, const tr_server_settings_t *s) {
     atomic_store(&host->server_max_fps, s->max_fps);
     atomic_store(&host->server_max_mbps, s->max_bitrate_mbps);
     atomic_store(&host->server_off, s->off);
     atomic_store(&host->server_agents, s->agents);
+    atomic_store(&host->server_max_viewers, s->max_viewers);
+    atomic_store(&host->server_kick_after_s, s->kick_after_s);
     pthread_mutex_lock(&host->mu);
     snprintf(host->agents_origins, sizeof(host->agents_origins), "%s", s->agents_origins);
     pthread_mutex_unlock(&host->mu);
@@ -26,6 +29,46 @@ static void release_held_input(tr_host_t *host) {
     pthread_mutex_unlock(&host->mu);
 }
 
+static void write_sessions(tr_jb_t *jb, tr_host_t *host) {
+    tr_jb_key(jb, "sessions");
+    tr_jb_arr_begin(jb);
+    uint64_t now = tr_host_now_ms();
+    pthread_mutex_lock(&host->mu);
+    for (int i = 0; i < TR_MAX_SESSIONS; i++) {
+        const tr_session_t *session = host->sessions[i];
+        if (!session) continue;
+        tr_jb_obj_begin(jb);
+        tr_jb_kv_str(jb, "id", session->id);
+        tr_jb_kv_str(jb, "address", session->peer);
+        tr_jb_kv_uint(jb, "seconds", (now - session->created_ms) / 1000);
+        tr_jb_obj_end(jb);
+    }
+    pthread_mutex_unlock(&host->mu);
+    tr_jb_arr_end(jb);
+}
+
+/* The viewer is told it was replaced, so it does not reconnect by itself. */
+static void kick_session(tr_host_t *host, const char *id) {
+    tr_session_t *found = NULL;
+    pthread_mutex_lock(&host->mu);
+    for (int i = 0; i < TR_MAX_SESSIONS; i++) {
+        if (host->sessions[i] && !strcmp(host->sessions[i]->id, id)) found = host->sessions[i];
+    }
+    if (found) {
+        tr_host_detach_session_locked(host, found);
+        tr_host_refresh_idle_inhibit_locked(host);
+    }
+    bool wake = found && tr_host_update_idle_state_locked(host);
+    pthread_mutex_unlock(&host->mu);
+    if (!found) return;
+    tr_host_sync_sleep_inhibit(host);
+    if (found->rtc) tailrtc_send_datachannel(found->rtc, "session-replaced", 16);
+    fprintf(stderr, "session %.6s: disconnected from the settings page\n", found->id);
+    usleep(200000); /* the send only queues */
+    tr_host_teardown_session_resources(found);
+    if (wake) tr_host_wake_reaper(host);
+}
+
 /* GET returns the settings. POST changes the keys it names, saves them and returns all of them. */
 void tr_host_handle_settings(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -35,6 +78,8 @@ void tr_host_handle_settings(tr_host_t *host, tailhttp_conn_t *conn, const tailh
         .max_bitrate_mbps = atomic_load(&host->server_max_mbps),
         .off = atomic_load(&host->server_off),
         .agents = atomic_load(&host->server_agents),
+        .max_viewers = atomic_load(&host->server_max_viewers),
+        .kick_after_s = atomic_load(&host->server_kick_after_s),
     };
     pthread_mutex_lock(&host->mu);
     snprintf(s.agents_origins, sizeof(s.agents_origins), "%s", host->agents_origins);
@@ -42,6 +87,8 @@ void tr_host_handle_settings(tr_host_t *host, tailhttp_conn_t *conn, const tailh
     int status = 200;
     if (strcmp(req->method, "POST") == 0) {
         tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
+        const char *kick = tr_jv_str(tr_jv_get(body, "kick"), "");
+        if (*kick) kick_session(host, kick);
         if (!tr_settings_apply_server(body, &s)) status = 400;
         else if (!tr_settings_save_server(&s)) status = 500;
         else {
@@ -64,6 +111,7 @@ void tr_host_handle_settings(tr_host_t *host, tailhttp_conn_t *conn, const tailh
     tr_jb_init(&jb, 256);
     tr_jb_obj_begin(&jb);
     tr_settings_write_server(&jb, &s);
+    write_sessions(&jb, host);
     tr_jb_obj_end(&jb);
     size_t len = 0;
     char *json = tr_jb_take(&jb, &len);

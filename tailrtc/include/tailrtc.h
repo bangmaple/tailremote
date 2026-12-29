@@ -77,6 +77,7 @@ typedef struct tailrtc_stats_s {
     char negotiated_profile_level_id[16];
     char negotiated_fmtp[128];
     int negotiated_h265_profile_id;
+    uint64_t idle_ms; /* since the peer was last heard from */
 } tailrtc_stats_t;
 
 /*

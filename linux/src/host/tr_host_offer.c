@@ -415,6 +415,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         : tr_capture_fit_resolve_h264(rstats.negotiated_profile_level_id);
     s->max_capture_width = max_capture_w;
     s->max_capture_height = max_capture_h;
+    snprintf(s->peer, sizeof(s->peer), "%s", owner);
 
     char sid_copy[40];
     snprintf(sid_copy, sizeof(sid_copy), "%s", s->id);
@@ -448,7 +449,8 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
                     if (e && strcmp(e->client_id, s->client_id) && strcmp(e->client_id, existing->client_id) &&
                         e->created_ms > existing->created_ms) ++newer;
                 }
-                if (newer >= TR_MAX_VIEWERS - 1) displaced[displaced_count++] = existing;
+                int limit = atomic_load(&host->server_max_viewers);
+                if (newer >= (limit ? limit : 4) - 1) displaced[displaced_count++] = existing;
             }
             /* Detach after choosing, so one removal does not change the count for the next. */
             for (int i = 0; i < displaced_count; ++i) tr_host_detach_session_locked(host, displaced[i]);

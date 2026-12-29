@@ -27,7 +27,6 @@
 #include <stdatomic.h>
 
 #define TR_MAX_SESSIONS              8
-#define TR_MAX_VIEWERS               4
 #define TR_MAX_DISPLAYS              16
 #define TR_MAX_AUTH_TRACK            64
 
@@ -55,6 +54,7 @@ typedef struct tr_session {
     char host_ips[8][64];
     size_t host_ip_count;
     bool direct;
+    char peer[64]; /* address the offer came from */
     int fps;
     uint32_t max_bitrate_bps;
     uint32_t min_bitrate_bps; /* floor the client asked for, so motion stays sharp */
@@ -190,6 +190,7 @@ struct tr_host {
     atomic_uint server_off;
     atomic_bool server_agents;
     char agents_origins[1024]; /* guarded by mu */
+    atomic_int server_max_viewers, server_kick_after_s; /* 0 = 4 devices, 30 s */
     atomic_int server_max_fps;
     atomic_int server_max_mbps;
 };

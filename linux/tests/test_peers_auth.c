@@ -73,6 +73,7 @@ bool tr_panel_autostart_is_enabled(void) { return false; }
 void tr_host_write_display_json(tr_jb_t *jb, const tr_display_t *d, bool hdr, tr_capture_backend_t backend) {
     (void)jb; (void)d; (void)hdr; (void)backend;
 }
+int tailrtc_send_datachannel(tailrtc_t *rtc, const char *utf8, size_t len) { (void)rtc; (void)utf8; (void)len; return 0; }
 void tailrtc_get_stats(tailrtc_t *rtc, tailrtc_stats_t *out) {
     (void)rtc;
     if (out) memset(out, 0, sizeof(*out));

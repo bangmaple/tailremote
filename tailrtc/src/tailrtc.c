@@ -734,6 +734,8 @@ void tailrtc_get_stats(tailrtc_t *rtc, tailrtc_stats_t *out)
     }
 
     out->connected = atomic_load_explicit(&rtc->connected, memory_order_acquire);
+    uint64_t heard = rtc->last_consent_ms, now = tailrtc_now_ms();
+    out->idle_ms = heard && now > heard ? now - heard : 0;
     out->ice_connected = atomic_load_explicit(&rtc->ice_connected, memory_order_acquire);
     out->dtls_connected = atomic_load_explicit(&rtc->dtls_connected, memory_order_acquire);
     out->slab_drops = atomic_load_explicit(&rtc->tx_slab.drops, memory_order_relaxed);
