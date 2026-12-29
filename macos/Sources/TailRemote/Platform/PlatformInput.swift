@@ -97,6 +97,8 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
         queue.async(execute: body)
     }
     var onTextFocus: (@Sendable (Data) -> Void)?
+    /// Decides on the input queue whether a viewer's frame is used (AI control, device permissions).
+    var admit: (@Sendable (BinaryInputFrame?) -> Bool)?
     private let textFocus = TextFocusProbe()
     private let stopLock = NSLock()
     private var _stopped = false
@@ -221,6 +223,7 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
         Self.perform {
             guard !stopped else { return }
             let frame = BinaryInputFrame.decode(bytes)
+            if let admit, !admit(frame) { return }
             if let frame, case .key(_, _, _, "HangulMode") = frame {
                 handleBinary(frame)
                 return

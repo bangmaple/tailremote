@@ -26,6 +26,13 @@ extension AppLanguage {
     // English-only technical/backend errors (AppLanguage.t falls back to "en" automatically).
     private static let englishOnlyStrings: [String: String] = [
         "direct.noInterface": "No active network connection",
+        "aiControl.off": "AI control: off",
+        "aiControl.ask": "AI control: ask first",
+        "aiControl.on": "AI control: on",
+        "aiControl.session": "{name} is using this computer",
+        "aiControl.waiting": "{name} is waiting to be allowed",
+        "aiControl.stop": "Stop AI",
+        "aiControl.started": "An AI session started: {name}",
         "devices.errorTitle": "Could not load devices",
         "update.checkFailedTitle": "Update check failed",
         "alert.openFailed": "Could not open {name}",

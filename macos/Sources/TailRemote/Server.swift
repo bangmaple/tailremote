@@ -13,6 +13,8 @@ struct HostRequest: Sendable {
     let clientIP: String?
     let hostHeader: String?
     let query: [String: String]
+    /// The `X-TailRemote: 1` header: a web page from another origin cannot send it without a preflight.
+    let native: Bool
 
     init(
         method: String,
@@ -23,7 +25,8 @@ struct HostRequest: Sendable {
         directToken: String?,
         clientIP: String?,
         hostHeader: String?,
-        query: [String: String] = [:]
+        query: [String: String] = [:],
+        native: Bool = false
     ) {
         self.method = method
         self.path = path
@@ -34,6 +37,7 @@ struct HostRequest: Sendable {
         self.clientIP = clientIP
         self.hostHeader = hostHeader
         self.query = query
+        self.native = native
     }
 }
 
@@ -490,13 +494,17 @@ actor HostHTTPServer {
         )
     }
 
-    private static func staticResource(for path: String) -> (file: String, mime: String)? {
+    static func staticResource(for path: String) -> (file: String, mime: String)? {
         if path == "/" || path.hasPrefix("/display/") {
             return ("index.html", "text/html; charset=utf-8")
         }
-        // The bundle ships flat, read-only web assets.
+        if path == "/settings" || path == "/settings/" {
+            return ("settings/index.html", "text/html; charset=utf-8")
+        }
+        // The bundle ships read-only web assets: flat, plus the settings page's own folder.
         let file = String(path.dropFirst())
-        guard !file.contains("/") else { return nil }
+        let name = file.hasPrefix("settings/assets/") ? file.dropFirst("settings/assets/".count) : file[...]
+        guard !name.contains("/") else { return nil }
         switch (file as NSString).pathExtension {
         case "js": return (file, "text/javascript")
         case "css": return (file, "text/css")
@@ -504,6 +512,7 @@ actor HostHTTPServer {
         case "webmanifest": return (file, "application/manifest+json")
         case "png": return (file, "image/png")
         case "webp": return (file, "image/webp")
+        case "woff2": return (file, "font/woff2")
         default: return nil
         }
     }
@@ -560,7 +569,8 @@ actor HostHTTPServer {
                     directToken: token,
                     clientIP: clientIP,
                     hostHeader: hostHeader,
-                    query: request.query
+                    query: request.query,
+                    native: request.headers["x-tailremote"] == "1"
                 )
                 return try await handler(input)
             } catch HTTPBodyError.payloadTooLarge {
