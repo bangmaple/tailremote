@@ -80,6 +80,7 @@
   "bar.mouseMode": "마우스 모드",
   "bar.touchMode": "터치 모드",
   "bar.sendFiles": "파일 보내기",
+  "bar.agents": "AI 에이전트",
   "bar.typeClipboard": "클립보드 텍스트 입력",
   "bar.clipboardEmpty": "클립보드에 텍스트가 없습니다.",
   "bar.lock": "화면 잠금",

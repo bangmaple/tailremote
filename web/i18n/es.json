@@ -80,6 +80,7 @@
   "bar.mouseMode": "Modo ratón",
   "bar.touchMode": "Modo táctil",
   "bar.sendFiles": "Enviar archivos",
+  "bar.agents": "Agentes de IA",
   "bar.typeClipboard": "Escribir el texto del portapapeles",
   "bar.clipboardEmpty": "El portapapeles no tiene texto.",
   "bar.lock": "Bloquear pantalla",

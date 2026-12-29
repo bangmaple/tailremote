@@ -80,6 +80,7 @@
   "bar.mouseMode": "鼠标模式",
   "bar.touchMode": "触摸模式",
   "bar.sendFiles": "发送文件",
+  "bar.agents": "AI 代理",
   "bar.typeClipboard": "输入剪贴板文本",
   "bar.clipboardEmpty": "剪贴板中没有文本。",
   "bar.lock": "锁定屏幕",

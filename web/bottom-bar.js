@@ -23,6 +23,7 @@ const ICONS = {
   'zoom-out': 'M3 11a8 8 0 1 0 16 0a8 8 0 1 0-16 0 M21 21L16.65 16.65 M8 11L14 11',
   'refresh-cw': 'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8 M21 3v5h-5 M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16 M8 16H3v5',
   maximize: 'M8 3H5a2 2 0 0 0-2 2v3 M21 8V5a2 2 0 0 0-2-2h-3 M3 16v3a2 2 0 0 0 2 2h3 M16 21h3a2 2 0 0 0 2-2v-3',
+  bot: 'M12 8V4H8 M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-12a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z M2 14h2 M20 14h2 M15 13v2 M9 13v2',
   check: 'M20 6 9 17l-5-5',
 };
 
@@ -166,6 +167,16 @@ export function installBottomBar({
     row('zoom-out', t('bar.resetView'), resetView);
     row('refresh-cw', t('bar.refresh'), () => getCurrent()?.sendRaw?.('request-keyframe'));
     if (!$('full').hidden) row('maximize', $('full').textContent.trim(), () => $('full').click());
+    if (platform === 'linux') addAgentsRow();
+  }
+
+  /** Only hosts that allow it, and only from the tailnet, answer with 200. */
+  async function addAgentsRow() {
+    const response = await fetch('/api/agents', { headers: { 'X-TailRemote': '1' } }).catch(() => null);
+    if (response?.ok && opened === 'more' && !sheet.querySelector('[data-row=agents]')) {
+      row('bot', t('bar.agents'), () => location.assign('/agents/'));
+      sheet.lastElementChild.dataset.row = 'agents';
+    }
   }
 
   function fillMode() {

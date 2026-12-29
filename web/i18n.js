@@ -1,4 +1,4 @@
-export const I18N_VERSION = '6f046e375764';
+export const I18N_VERSION = 'f7eb934930fe';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -99,6 +99,7 @@ const EN_DICT = {
   "bar.mouseMode": "Mouse mode",
   "bar.touchMode": "Touch mode",
   "bar.sendFiles": "Send files",
+  "bar.agents": "AI agents",
   "bar.typeClipboard": "Type clipboard text",
   "bar.clipboardEmpty": "The clipboard has no text.",
   "bar.lock": "Lock screen",

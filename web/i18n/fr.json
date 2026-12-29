@@ -80,6 +80,7 @@
   "bar.mouseMode": "Mode souris",
   "bar.touchMode": "Mode tactile",
   "bar.sendFiles": "Envoyer des fichiers",
+  "bar.agents": "Agents IA",
   "bar.typeClipboard": "Saisir le texte du presse-papiers",
   "bar.clipboardEmpty": "Le presse-papiers ne contient pas de texte.",
   "bar.lock": "Verrouiller l'écran",

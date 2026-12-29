@@ -80,6 +80,7 @@
   "bar.mouseMode": "マウスモード",
   "bar.touchMode": "タッチモード",
   "bar.sendFiles": "ファイルを送信",
+  "bar.agents": "AI エージェント",
   "bar.typeClipboard": "クリップボードの文字を入力",
   "bar.clipboardEmpty": "クリップボードに文字がありません。",
   "bar.lock": "画面をロック",

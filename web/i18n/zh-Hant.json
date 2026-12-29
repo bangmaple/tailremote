@@ -80,6 +80,7 @@
   "bar.mouseMode": "滑鼠模式",
   "bar.touchMode": "觸控模式",
   "bar.sendFiles": "傳送檔案",
+  "bar.agents": "AI 代理",
   "bar.typeClipboard": "輸入剪貼簿文字",
   "bar.clipboardEmpty": "剪貼簿中沒有文字。",
   "bar.lock": "鎖定螢幕",

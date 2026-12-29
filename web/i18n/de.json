@@ -80,6 +80,7 @@
   "bar.mouseMode": "Mausmodus",
   "bar.touchMode": "Touchmodus",
   "bar.sendFiles": "Dateien senden",
+  "bar.agents": "KI-Agenten",
   "bar.typeClipboard": "Text der Zwischenablage tippen",
   "bar.clipboardEmpty": "Die Zwischenablage enthält keinen Text.",
   "bar.lock": "Bildschirm sperren",

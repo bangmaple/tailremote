@@ -80,6 +80,7 @@
   "bar.mouseMode": "Modo mouse",
   "bar.touchMode": "Modo toque",
   "bar.sendFiles": "Enviar arquivos",
+  "bar.agents": "Agentes de IA",
   "bar.typeClipboard": "Digitar o texto da área de transferência",
   "bar.clipboardEmpty": "A área de transferência não tem texto.",
   "bar.lock": "Bloquear tela",

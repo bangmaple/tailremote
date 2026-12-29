@@ -272,6 +272,19 @@ class SmokeHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 return
             self._send_json(self.status_state)
             return
+        if path == "/api/agents":
+            self._send_json({"agents": [{"id": "claude", "installed": True, "profiles": []}]})
+            return
+        if path == "/api/agents/sessions":
+            self._send_json({"sessions": [
+                {"id": f"s{i}", "agent": "claude", "title": title, "cwd": "/work", "updated": 1, "status": "closed"}
+                for i, title in enumerate(["First", "Second"])]})
+            return
+        if path.startswith("/api/agents/sessions/"):
+            older = "before=0" not in self.path
+            self._send_json({"messages": [{"role": "user", "text": "older" if older else "<img src=x onerror=window.__bad=1>",
+                                           "tools": [], "time": ""}], "before": 0 if older else 9})
+            return
         if path == "/api/config":
             self._send_json({})
             return

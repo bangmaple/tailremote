@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="dark">
+    <link rel="icon" href="/icon.svg">
+    <link rel="stylesheet" href="/agents/agents.css">
+    <title>AI agents</title>
+    <script type="module" src="/agents/agents.js"></script>
+  </head>
+  <body>
+    <aside id="list" aria-label="Conversations">
+      <header>
+        <a class="iconButton" href="/" aria-label="Back to the desktop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 19-7-7 7-7M19 12H5"/></svg></a>
+        <h1>AI agents</h1>
+        <button id="reload" class="iconButton" type="button" aria-label="Refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/></svg></button>
+      </header>
+      <p id="installed"></p>
+      <div id="filters">
+        <input id="search" type="search" placeholder="Search title or folder" aria-label="Search title or folder">
+        <select id="status" aria-label="Status">
+          <option value="">All</option>
+          <option value="live">Running</option>
+          <option value="closed">Closed</option>
+        </select>
+      </div>
+      <p id="listState" role="status">Loading</p>
+      <div id="sessions"></div>
+    </aside>
+    <main id="chat" aria-label="Conversation">
+      <header>
+        <a class="iconButton" id="toList" href="#" aria-label="Back to the list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 19-7-7 7-7M19 12H5"/></svg></a>
+        <div><h2 id="title"></h2><p id="folder"></p></div>
+      </header>
+      <div id="scroll">
+        <button id="older" type="button" hidden>Load older</button>
+        <p id="chatState" role="status">Choose a conversation</p>
+        <div id="messages"></div>
+      </div>
+    </main>
+  </body>
+</html>
