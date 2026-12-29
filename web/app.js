@@ -1,8 +1,10 @@
+import { installAiControl } from './ai-control.js';
 import { api, readStorage, writeStorage } from './api.js';
 import { isIOSWebKit, setAudioOffer } from './codec.js';
 import { resolveOfferMaxSize, sameOfferMaxSize, viewerMatchTarget } from './display-mode.js';
 import { installDevices } from './devices.js';
 import { installDisplaySwitcher } from './display-switcher.js';
+import { installGamepad } from './gamepad.js';
 import { initLanguage, setLocale, onLanguageChange, t } from './i18n.js';
 import { createZoom, createDesktopView } from './zoom.js';
 import { installInput } from './input.js';
@@ -651,6 +653,17 @@ function startViewer() {
     cancelPending: () => getCurrent()?.sendInput.cancelPending?.(),
     onBeforePaste: transfer.syncClipboardBeforePaste,
     onRemoteClipboardAction: transfer.noteRemoteClipboardAction,
+  });
+  const gamepad = installGamepad({ getHost, getCurrent });
+  installAiControl({
+    viewer: $('viewer'),
+    stage,
+    zoom,
+    input,
+    getHost,
+    getCurrent,
+    showToast: (msg, ms) => transfer.showToast(msg, ms),
+    onDialog: gamepad.pause,
   });
   panels = installPanels({
     panel,

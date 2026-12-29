@@ -272,6 +272,14 @@ class SmokeHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 return
             self._send_json(self.status_state)
             return
+        if path in ("/api/ai", "/api/devices", "/api/settings") and "ai" in self.race_hooks:
+            if path == "/api/settings":  # Not the Linux shape, as on a Windows or macOS host.
+                self._send_json({"ok": True})
+            elif self.headers.get("X-TailRemote") != "1":
+                self._send_json({"error": "Native client only."}, 403)
+            else:
+                self._send_json(self.race_hooks["ai" if path == "/api/ai" else "devices"])
+            return
         if path == "/api/agents":
             self._send_json({"agents": [{"id": "claude", "installed": True,
                                           "profiles": [{"name": "default", "dir": ".claude"}]}]})
@@ -330,6 +338,26 @@ class SmokeHTTPHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json({"id": "00000000-0000-4000-8000-000000000000"})
             return
         path = urllib.parse.urlsplit(self.path).path
+        if path in ("/api/ai", "/api/devices") and "ai" in self.race_hooks:
+            self.race_hooks["ai_posts"].append(body)
+            if path == "/api/devices":
+                self.race_hooks["devices"]["devices"][0]["off"] = body["off"]
+                self._send_json(self.race_hooks["devices"])
+                return
+            ai = self.race_hooks["ai"]
+            action = body.get("do")
+            if "mode" in body:
+                ai["mode"] = body["mode"]
+            elif action == "stop":
+                ai.update(mode="off", session=None, ask=None)
+            elif action in ("pause", "resume"):
+                ai["session"]["state"] = "paused" if action == "pause" else "active"
+            elif ai["ask"] and body.get("id") == ai["ask"]["id"]:
+                ai["ask"] = None
+            else:
+                ai["session"]["state"] = "active"
+            self._send_json(ai)
+            return
         if path == "/api/offer":
             self.offer_requests.append(body)
             self._send_json({"sessionID": "smoke-1", "sdp": ""})

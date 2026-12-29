@@ -38,6 +38,7 @@ else:
     from e2e.smoke.cdp import CDPClient
     from e2e.smoke.web_ime_checks import run_ime_checks, run_ios_raw_key_check
     from e2e.smoke.web_agents_checks import run_agents_page_check
+    from e2e.smoke.web_ai_checks import run_ai_control_check
     from e2e.smoke.web_checks import run_direct_touch_pan_and_drag_check, run_display_panel_scroll_check, run_folder_drop_error_check, run_touch_cursor_pulse_check
     from e2e.smoke.web_desktop_checks import run_desktop_and_orientation_checks
     from e2e.smoke.web_session_checks import run_data_saver_offer_check, run_missing_webrtc_check, run_unavailable_storage_check
@@ -700,6 +701,7 @@ def main() -> int:
             run_presentation_watchdog_check(cdp, session_id)
             run_ios_raw_key_check(cdp, f"http://127.0.0.1:{port}", status_state, wait_until)
             run_agents_page_check(cdp, f"http://127.0.0.1:{port}", wait_until)
+            run_ai_control_check(cdp, f"http://127.0.0.1:{port}", status_state, race_hooks, wait_until)
 
             # 8-13) Display scroll, touch cursor pulse, direct touch pan/drag, folder-drop, orientation, desktop 1:1 scaling
             run_display_panel_scroll_check(cdp, session_id, status_state, wait_until)

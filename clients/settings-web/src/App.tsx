@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import { ArrowLeft } from 'lucide-react'
+import { AiCard, DevicesCard } from '@/AiCards'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
@@ -36,12 +38,14 @@ const limits = [
   ['maxBitrateMbps', 'Bandwidth', 'Mbps', [5, 10, 20, 30, 40, 50]],
 ] as const
 
-async function request(change?: Partial<Settings> & { kick?: string }): Promise<Settings> {
+async function request(change?: Partial<Settings> & { kick?: string }): Promise<Settings | undefined> {
   const reply = await fetch(
     '/api/settings',
     change && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) },
   )
   const body = await reply.json().catch(() => ({}))
+  // Windows and macOS hosts answer otherwise or not at all; their page has no Linux cards.
+  if (reply.status === 404 || reply.status === 405 || (reply.ok && typeof body.maxViewers !== 'number')) return undefined
   if (!reply.ok) throw new Error(body.error || `The host answered with error ${reply.status}.`)
   return body
 }
@@ -64,7 +68,7 @@ export default function App() {
     // Only the device list changes by itself.
     const timer = setInterval(() => {
       request()
-        .then(({ sessions }) => setSettings((old) => old && { ...old, sessions }))
+        .then((next) => setSettings((old) => old && { ...old, sessions: next?.sessions }))
         .catch(() => {})
     }, 5000)
     return () => clearInterval(timer)
@@ -73,6 +77,17 @@ export default function App() {
   return (
     <main className="mx-auto flex max-w-2xl flex-col gap-6 px-4 py-10">
       <header>
+        {/* Opened from the remote screen: an app has no back button of its own. */}
+        {new URLSearchParams(location.search).get('from') === 'viewer' && (
+          <Button
+            variant="outline"
+            className="mb-4"
+            onClick={() => (history.length > 1 ? history.back() : location.assign('/'))}
+          >
+            <ArrowLeft />
+            Back to the remote screen
+          </Button>
+        )}
         <h1 className="text-2xl font-semibold">TailRemote settings</h1>
         <p className="text-muted-foreground">{location.hostname}</p>
       </header>
@@ -85,6 +100,9 @@ export default function App() {
           </Button>
         </div>
       )}
+
+      <AiCard />
+      <DevicesCard />
 
       {settings && (
         <>
