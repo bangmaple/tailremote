@@ -308,7 +308,6 @@ export function installBottomBar({
 
   /** A layer over the picture, so the session stays connected behind it. */
   function openAgents() {
-    close();
     const layer = document.createElement('iframe');
     layer.id = 'agentsLayer';
     layer.src = '/agents/';
