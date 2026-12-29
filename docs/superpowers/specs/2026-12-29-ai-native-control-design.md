@@ -53,6 +53,9 @@ text and accepts this session's input for the next 5 s. Otherwise nothing is log
 `POST /api/ai/ask` (AI) `{"session","text" (1..300)}` returns `{"id"}`. One open question at a time; a second one is 409.
 `GET /api/ai/ask?id=` (AI) returns `{"answer":"pending"|"allow"|"deny"}`. After 120 s without an answer it is `deny`.
 
+`stepSeconds` is the age of the last step in whole seconds, 0 if there was none.
+When the host ends an AI session it first sends the data channel text `session-replaced`, then closes the connection. The AI side does not reconnect by itself after that.
+
 The three AI routes check that the caller's address is the owner of that session, else 404. All text is untrusted: the host strips control
 characters, viewers show it as plain text.
 
@@ -71,10 +74,11 @@ Header as above. Direct Network callers get 403 `Tailnet access required.` All D
 What a device may not do is the union of the host's own switches (Linux) and its `off` list. A change works at once on open sessions.
 A host lists only what it can enforce in `"can":[...]` beside `devices`.
 
-## 3. Sharp picture when still
+## 3. Sharp picture when still (Linux only)
 
-When the captured picture has not changed for 200 ms, the host encodes the last picture again, at most 4 times at the normal frame pace, then sends
-nothing until something changes. A new picture stops this at once. No keyframes, and no more than the session's bitrate.
+The macOS and Windows hosts already encode a still picture again shortly after motion; they stay as they are.
+On Linux, when the captured picture has not changed for 200 ms, the host encodes the last picture again, at most 4 times at the normal frame pace,
+then sends nothing until something changes. A new picture stops this at once. No keyframes, and no more than the session's bitrate.
 
 ## 4. Gamepad
 
