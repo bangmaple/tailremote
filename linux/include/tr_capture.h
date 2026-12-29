@@ -24,6 +24,10 @@ typedef struct {
 
 #define TR_FRAME_MAX_PLANES 4
 
+/* A picture unchanged this long is emitted again, this many times at the frame pace. */
+#define TR_STILL_AFTER_MS 200
+#define TR_STILL_REPEATS 4
+
 #define TR_FOURCC(a, b, c, d) \
     ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
 #define TR_DRM_FORMAT_ARGB8888 TR_FOURCC('A', 'R', '2', '4')

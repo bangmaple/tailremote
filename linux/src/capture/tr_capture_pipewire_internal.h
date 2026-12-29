@@ -38,6 +38,8 @@ struct tr_capture_pw {
     struct spa_hook stream_listener;
     struct spa_source *revoke_event;
     struct spa_source *settle_event;
+    struct spa_source *still_timer;
+    int still_left;
     struct pw_buffer *last_buffer;
     uint64_t last_video_pts_us;
 
