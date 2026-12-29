@@ -14,6 +14,9 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+#define TR_SETTLE_STEPS 6
+static const int k_settle_intervals_ms[TR_SETTLE_STEPS] = {35, 50, 70, 95, 120, 150};
+
 static int64_t mono_us(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -196,8 +199,10 @@ static void *capture_thread_main(void *arg) {
             next_wake_us = next_capture_us;
         }
         if (settle_remaining > 0 && has_any_frame) {
-            int64_t settle_due = last_emit_us +
-                (settle_remaining == TR_STILL_REPEATS ? TR_STILL_AFTER_MS * 1000LL : frame_interval_us);
+            int idx = TR_SETTLE_STEPS - settle_remaining;
+            if (idx < 0) idx = 0;
+            if (idx >= TR_SETTLE_STEPS) idx = TR_SETTLE_STEPS - 1;
+            int64_t settle_due = last_emit_us + (int64_t)k_settle_intervals_ms[idx] * 1000LL;
             if (settle_due < next_wake_us) {
                 next_wake_us = settle_due;
             }
@@ -257,8 +262,8 @@ static void *capture_thread_main(void *arg) {
         }
 
         if (atomic_exchange(&cap->settle_req, false)) {
-            settle_remaining = TR_STILL_REPEATS;
-            last_emit_us     = mono_us() - TR_STILL_AFTER_MS * 1000LL;
+            settle_remaining = TR_SETTLE_STEPS;
+            last_emit_us     = mono_us() - (int64_t)k_settle_intervals_ms[0] * 1000LL;
         }
 
         if (cap->frame_done) {
@@ -324,7 +329,7 @@ static void *capture_thread_main(void *arg) {
             }
 
             last_emit_us     = t_ready;
-            settle_remaining = TR_STILL_REPEATS;
+            settle_remaining = TR_SETTLE_STEPS;
         } else if (cap->frame_failed) {
             cap->frame_failed    = false;
             cap->use_damage_next = false;
@@ -354,9 +359,10 @@ static void *capture_thread_main(void *arg) {
         }
 
         if (settle_remaining > 0 && has_any_frame) {
-            int64_t wait_us = settle_remaining == TR_STILL_REPEATS
-                ? TR_STILL_AFTER_MS * 1000LL : frame_interval_us;
-            if (t_now >= last_emit_us + wait_us) {
+            int idx = TR_SETTLE_STEPS - settle_remaining;
+            if (idx < 0) idx = 0;
+            if (idx >= TR_SETTLE_STEPS) idx = TR_SETTLE_STEPS - 1;
+            if (t_now >= last_emit_us + (int64_t)k_settle_intervals_ms[idx] * 1000LL) {
                 pthread_mutex_lock(&cap->mb_mu);
                 if (cap->mb_has_frame && !cap->mb_has_new && cap->worker_idx < 0) {
                     cap->mb_is_settle = true;
