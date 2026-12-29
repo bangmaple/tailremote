@@ -249,6 +249,8 @@ extension TailRTCSession {
 
     @MainActor
     func enableAudioPipeline() {
+        audioWanted = true
+        guard soundAllowed else { return }
         audioLock.withLock {
             if opusEncoder == nil {
                 opusEncoder = AudioToolboxOpusEncoder()
@@ -312,6 +314,7 @@ extension TailRTCSession {
 
     @MainActor
     func disableAudioPipeline() {
+        audioWanted = false
         stopSystemAudioCapture()
         audioLock.withLock {
             opusEncoder = nil

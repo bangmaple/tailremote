@@ -13,6 +13,8 @@ struct HostRequest: Sendable {
     let clientIP: String?
     let hostHeader: String?
     let query: [String: String]
+    /// The `X-TailRemote: 1` header: a web page from another origin cannot send it without a preflight.
+    let native: Bool
 
     init(
         method: String,
@@ -23,7 +25,8 @@ struct HostRequest: Sendable {
         directToken: String?,
         clientIP: String?,
         hostHeader: String?,
-        query: [String: String] = [:]
+        query: [String: String] = [:],
+        native: Bool = false
     ) {
         self.method = method
         self.path = path
@@ -34,6 +37,7 @@ struct HostRequest: Sendable {
         self.clientIP = clientIP
         self.hostHeader = hostHeader
         self.query = query
+        self.native = native
     }
 }
 
@@ -85,6 +89,7 @@ actor HostHTTPServer {
     typealias UploadCreator = @Sendable (String, String, String?, String?, Bool, String?) async throws -> (url: URL, handle: FileHandle?, relativePath: String, releaseLease: (@Sendable () -> Void)?)
     typealias DownloadLookup = @Sendable (String) async -> (url: URL, name: String)?
     typealias FolderRegistrar = @Sendable (String) -> Void
+    typealias FilePermission = @Sendable (_ clientIP: String?, _ direct: Bool, _ local: Bool) async -> Bool
     typealias TailscaleProxyVerifier = @Sendable (_ clientIP: String, _ clientPort: UInt16, _ serverPort: UInt16) -> Bool
 
     private let listener: TailHTTPServer
@@ -104,6 +109,7 @@ actor HostHTTPServer {
     private let registerFolder: FolderRegistrar
     private let appleTouchIconProvider: (@Sendable () -> Data?)?
     private let tailscaleProxyVerifier: TailscaleProxyVerifier
+    private let filePermission: FilePermission
     nonisolated let localKey: String
     private let localKeyURL: URL?
     private var persistedLocalKey = false
@@ -161,8 +167,10 @@ actor HostHTTPServer {
             TailscaleProxyPeer.isTrustedLoopbackProxy(clientIP: $0, clientPort: $1, serverPort: $2)
         },
         localKey: String = LocalKeyStore.generateKey(),
-        localKeyURL: URL? = nil
+        localKeyURL: URL? = nil,
+        filePermission: @escaping FilePermission = { _, _, _ in true }
     ) {
+        self.filePermission = filePermission
         self.pacer = pacer
         self.listener = TailHTTPServer(host: "127.0.0.1", port: port, pacer: pacer)
         self.webRoot = webRoot
@@ -490,13 +498,17 @@ actor HostHTTPServer {
         )
     }
 
-    private static func staticResource(for path: String) -> (file: String, mime: String)? {
+    static func staticResource(for path: String) -> (file: String, mime: String)? {
         if path == "/" || path.hasPrefix("/display/") {
             return ("index.html", "text/html; charset=utf-8")
         }
-        // The bundle ships flat, read-only web assets.
+        if path == "/settings" || path == "/settings/" {
+            return ("settings/index.html", "text/html; charset=utf-8")
+        }
+        // The bundle ships read-only web assets: flat, plus the settings page's own folder.
         let file = String(path.dropFirst())
-        guard !file.contains("/") else { return nil }
+        let name = file.hasPrefix("settings/assets/") ? file.dropFirst("settings/assets/".count) : file[...]
+        guard !name.contains("/") else { return nil }
         switch (file as NSString).pathExtension {
         case "js": return (file, "text/javascript")
         case "css": return (file, "text/css")
@@ -504,6 +516,7 @@ actor HostHTTPServer {
         case "webmanifest": return (file, "application/manifest+json")
         case "png": return (file, "image/png")
         case "webp": return (file, "image/webp")
+        case "woff2": return (file, "font/woff2")
         default: return nil
         }
     }
@@ -531,6 +544,9 @@ actor HostHTTPServer {
     }
 
     func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true) async -> HostResponse {
+        if request.path.hasPrefix("/api/files/"), !(await filePermission(clientIP, direct, local)) {
+            return .error("Turned off for this device.", status: 403)
+        }
         if request.path == "/api/files/upload" && request.method == "POST" {
             guard originMatches(request.headers["origin"], expected: origin) else {
                 return .error("Open this action from TailRemote.", status: 403)
@@ -560,7 +576,8 @@ actor HostHTTPServer {
                     directToken: token,
                     clientIP: clientIP,
                     hostHeader: hostHeader,
-                    query: request.query
+                    query: request.query,
+                    native: request.headers["x-tailremote"] == "1"
                 )
                 return try await handler(input)
             } catch HTTPBodyError.payloadTooLarge {

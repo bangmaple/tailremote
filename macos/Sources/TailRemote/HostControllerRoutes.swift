@@ -10,6 +10,55 @@ extension HostController {
         return normalized.isEmpty ? nil : normalized
     }
 
+    /// The address permissions are stored under: "direct", or the device's first Tailscale address. Nil is this computer.
+    func deviceAddress(clientIP: String?, direct: Bool, local: Bool = false) -> String? {
+        if local { return nil }
+        if direct { return DevicePermissions.directAddress }
+        guard let ip = Self.normalizeClientIP(clientIP) else { return nil }
+        let node = access?.peers.first { $0.TailscaleIPs?.contains { $0.lowercased() == ip } == true }
+        return node?.TailscaleIPs?.first?.lowercased() ?? ip
+    }
+
+    func mayTransferFiles(clientIP: String?, direct: Bool, local: Bool) -> Bool {
+        devices.allows("files", address: deviceAddress(clientIP: clientIP, direct: direct, local: local))
+    }
+
+    /// The routes that carry clipboard contents, files or input. File transfers are checked by the server.
+    func requirePermissions(_ req: HostRequest) throws {
+        var needed: [String] = []
+        switch req.path {
+        case "/api/drop-target":
+            needed = ["files"]
+        case "/api/clipboard":
+            let body = req.method == "POST" ? try JSONObject.decode(req.body) : [:]
+            if body["files"] != nil && body["text"] == nil && body["html"] == nil {
+                needed = body["paste"] as? Bool == true ? ["files", "input"] : ["files"]
+            } else {
+                needed = ["clipboard"]
+            }
+        default:
+            return
+        }
+        let address = deviceAddress(clientIP: req.clientIP, direct: req.direct, local: req.local)
+        for name in needed where !devices.allows(name, address: address) {
+            throw PlatformError("Turned off for this device.", status: 403)
+        }
+    }
+
+    func handleDevices(_ req: HostRequest) throws -> Any {
+        try requireNative(req)
+        guard !req.direct else { throw PlatformError("Tailnet access required.", status: 403) }
+        if req.method == "POST" {
+            let body = try JSONObject.decode(req.body)
+            guard let address = body["address"] as? String, let off = body["off"] as? [String] else {
+                throw PlatformError("Invalid device request.", status: 400)
+            }
+            try devices.set(address: address, off: off)
+            media.applyPermissions(address: address)
+        }
+        return devices.payload()
+    }
+
     func authorizeSessionAccess(_ req: HostRequest, sessionID: String) throws {
         if req.local { return }
         let callerIP = Self.normalizeClientIP(req.clientIP)
@@ -69,6 +118,8 @@ extension HostController {
             "screenRecording": system.screenRecording,
             "accessibility": AXIsProcessTrusted(),
             "stylus": true,
+            "aiControl": ai.mode.rawValue,
+            "gamepad": false,
             "launchAtLogin": system.launchAtLogin,
             "connections": media.sessionCount, "sessions": sessions,
             "displays": displays.list(),
@@ -161,7 +212,7 @@ extension HostController {
     }
 
     @inline(never)
-    private func parseOffer(_ req: HostRequest) throws -> ParsedOffer {
+    private func parseOffer(_ req: HostRequest, ai: Bool) throws -> ParsedOffer {
         PlatformPower.wakeDisplay()
         let o = try JSONObject.decode(req.body)
         guard let sdp = o["sdp"] as? String,
@@ -173,7 +224,8 @@ extension HostController {
         guard let display = displays.resolve(displayID) else {
             throw PlatformError("This display is unavailable.", status: 404)
         }
-        guard Self.supportedFrameRates.contains(fps) else {
+        // An AI only needs a few pictures a second and asks for 10.
+        guard Self.supportedFrameRates.contains(fps) || (ai && fps == 10) else {
             throw PlatformError("Unsupported frame rate.", status: 400)
         }
         let maxBitrateMbps = try JSONObject.optInt(o, "maxBitrateMbps")
@@ -214,8 +266,10 @@ extension HostController {
         guard !isSameDeviceRequest(req) else {
             throw PlatformError("This is your own Mac. Choose another desktop from the TailRemote menu.", status: 409)
         }
+        var reserved: String?
         do {
-            let parsed = try parseOffer(req)
+            let agent = try parseAgent(req)
+            let parsed = try parseOffer(req, ai: agent != nil)
             let hostIPs: [String]
             let viewer: TSAccess.Node?
             if req.direct {
@@ -236,20 +290,132 @@ extension HostController {
                 hostIPs = link.hostIPs
                 viewer = link.viewer
             }
+            if let agent {
+                let id = UUID().uuidString
+                let replaced = try ai.begin(id: id, clientID: agent.clientID, name: agent.name,
+                                            address: Self.normalizeClientIP(req.clientIP) ?? "")
+                reserved = id
+                if let replaced { media.close(sessionID: replaced) }
+            }
+            let device = req.direct ? DevicePermissions.directAddress
+                : viewer?.TailscaleIPs?.first?.lowercased() ?? deviceAddress(clientIP: req.clientIP, direct: false)
             let result = try await media.answer(
                 sdp: parsed.sdp, displayID: parsed.display, fps: parsed.fps,
                 maxBitrateMbps: parsed.maxBitrateMbps, showCursor: parsed.showCursor,
                 codec: parsed.codec, preferredCodec: parsed.preferredCodec, hdr: parsed.hdr, hevcLevel: parsed.hevcLevel,
-                maxCaptureSize: parsed.maxCaptureSize, audio: parsed.audio,
+                maxCaptureSize: parsed.maxCaptureSize, audio: parsed.audio && agent == nil,
                 hostIPs: hostIPs, viewer: viewer, direct: req.direct,
                 ownerClientIP: Self.normalizeClientIP(req.clientIP),
-                switchDirection: parsed.switchDirection, clientID: parsed.clientID, trace: parsed.trace
+                switchDirection: parsed.switchDirection && agent == nil, clientID: parsed.clientID, trace: parsed.trace,
+                aiSessionID: reserved,
+                deviceAddress: device
             )
+            if let device {
+                devices.seen(address: device, name: req.direct ? "Direct Network" : viewer?.HostName ?? viewer?.DNSName ?? device)
+            }
+            if let agent {
+                notifyAIStarted?(agent.name)
+                onAIChanged?()
+            }
             return ["sessionID": result.sessionID, "sdp": result.sdp]
         } catch {
+            if let reserved { ai.end(id: reserved) }
             media.lastSessionError = error.localizedDescription
             throw error
         }
+    }
+
+    /// The agent name and client of an AI offer, nil for a person's offer.
+    private func parseAgent(_ req: HostRequest) throws -> (name: String, clientID: String)? {
+        let body = try JSONObject.decode(req.body)
+        guard let value = body["agent"], !(value is NSNull) else { return nil }
+        guard let name = value as? String, (1...64).contains(name.unicodeScalars.count),
+              name.unicodeScalars.allSatisfy(AIControl.isPrintable),
+              let clientID = body["clientId"] as? String, clientID.hasPrefix("ai-") else {
+            throw PlatformError("Invalid AI offer.", status: 400)
+        }
+        guard ai.mode != .off else { throw PlatformError("AI control is turned off on this computer.", status: 403) }
+        return (name, String(clientID.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64)))
+    }
+
+    private func requireNative(_ req: HostRequest) throws {
+        guard req.native else { throw PlatformError("Native client only.", status: 403) }
+    }
+
+    /// The AI routes answer only the address that owns the session.
+    private func ownsAISession(_ req: HostRequest, _ sessionID: String) -> Bool {
+        media.sessionAccess(sessionID: sessionID, callerIP: Self.normalizeClientIP(req.clientIP), direct: req.direct) == .allowed
+    }
+
+    private func aiText(_ body: [String: Any], limit: Int) throws -> String {
+        guard let raw = body["text"] as? String, raw.unicodeScalars.count <= limit else {
+            throw PlatformError("Invalid text.", status: 400)
+        }
+        let text = AIControl.clean(raw)
+        guard !text.isEmpty else { throw PlatformError("Invalid text.", status: 400) }
+        return text
+    }
+
+    func stopAI() throws {
+        if let id = try ai.stop() { media.endAI(sessionID: id) }
+        onAIChanged?()
+    }
+
+    func handleAI(_ req: HostRequest) throws -> Any {
+        try requireNative(req)
+        guard req.method == "POST" else { return ai.payload(withLog: req.query["log"] == "1") }
+        let body = try JSONObject.decode(req.body)
+        if let raw = body["mode"] {
+            guard body["do"] == nil, let mode = (raw as? String).flatMap(AIMode.init) else {
+                throw PlatformError("Invalid AI request.", status: 400)
+            }
+            guard !req.direct || mode == .off else { throw PlatformError("Tailnet access required.", status: 403) }
+            if let id = try ai.setMode(mode) { media.endAI(sessionID: id) }
+        } else {
+            switch body["do"] as? String {
+            case "allow", "deny":
+                guard let id = body["id"] as? String else { throw PlatformError("Invalid AI request.", status: 400) }
+                let result = try ai.decide(id: id, allow: body["do"] as? String == "allow")
+                if let allowed = result.allowed { media.showPicture(sessionID: allowed) }
+                if let ended = result.ended { media.endAI(sessionID: ended) }
+            case "pause": ai.setPaused(true)
+            case "resume": ai.setPaused(false)
+            case "stop": try stopAI()
+            default: throw PlatformError("Invalid AI request.", status: 400)
+            }
+        }
+        onAIChanged?()
+        return ai.payload(withLog: false)
+    }
+
+    func handleAIStep(_ req: HostRequest) throws -> Any {
+        try requireNative(req)
+        let body = try JSONObject.decode(req.body)
+        guard let session = body["session"] as? String, ownsAISession(req, session) else {
+            throw PlatformError("Unknown AI session.", status: 404)
+        }
+        func coordinate(_ key: String) throws -> Double? {
+            guard let value = body[key], !(value is NSNull) else { return nil }
+            guard let number = JSONObject.double(body, key), (0...1).contains(number) else {
+                throw PlatformError("Invalid coordinates.", status: 400)
+            }
+            return number
+        }
+        let text = try aiText(body, limit: 200)
+        return ["state": try ai.step(id: session, text: text, x: try coordinate("x"), y: try coordinate("y"))]
+    }
+
+    func handleAIAsk(_ req: HostRequest) throws -> Any {
+        try requireNative(req)
+        if req.method == "GET" {
+            guard let id = req.query["id"] else { throw PlatformError("Unknown AI session.", status: 404) }
+            return ["answer": try ai.answer(askID: id) { ownsAISession(req, $0) }]
+        }
+        let body = try JSONObject.decode(req.body)
+        guard let session = body["session"] as? String, ownsAISession(req, session) else {
+            throw PlatformError("Unknown AI session.", status: 404)
+        }
+        return ["id": try ai.ask(id: session, text: try aiText(body, limit: 300))]
     }
 
     @inline(never)
@@ -264,6 +430,10 @@ extension HostController {
         try authorizeSessionAccess(req, sessionID: sessionID)
         let body = try JSONObject.decode(req.body)
         if action == "audio" {
+            guard !media.isAISession(sessionID) else { throw PlatformError("An AI session gets video only.", status: 403) }
+            guard devices.allows("sound", address: media.deviceAddress(sessionID: sessionID)) else {
+                throw PlatformError("Turned off for this device.", status: 403)
+            }
             guard let sdp = body["sdp"] as? String else {
                 throw PlatformError("Invalid audio offer.", status: 400)
             }

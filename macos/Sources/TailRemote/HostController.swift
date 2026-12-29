@@ -17,8 +17,16 @@ final class HostController {
     let dropProbe = DropTargetProbe()
     var nativeFileDrag = NativeFileDrag()
 
-    init(displays: PlatformDisplays? = nil) {
+    let ai: AIControl
+    let devices: DevicePermissions
+    /// Set by the app: shows the panel's new state, and the system notification for a new AI session.
+    var onAIChanged: (() -> Void)?
+    var notifyAIStarted: ((String) -> Void)?
+
+    init(displays: PlatformDisplays? = nil, settingsURL: URL = SettingsStore.defaultURL) {
         self.displays = displays ?? PlatformDisplays()
+        ai = AIControl(settingsURL: settingsURL)
+        devices = DevicePermissions(settingsURL: settingsURL)
     }
     lazy var pasteAtAction: @MainActor (_ normX: Double, _ normY: Double, _ displayID: CGDirectDisplayID) async -> Bool = { [weak self] normX, normY, displayID in
         guard let self else { return false }
@@ -39,16 +47,17 @@ final class HostController {
     private var restoreTaskID: UInt64 = 0
     var displayRestoreDelay: Duration = .seconds(3)
     lazy var media: MediaEngine = {
-        let engine = MediaEngine()
+        let engine = MediaEngine(ai: ai, devices: devices)
         engine.onAllSessionsClosed = { [weak self] in
             self?.scheduleDisplayRestore()
         }
         engine.onSessionCountChanged = { [weak self] count in
             if count > 0 { self?.cancelDisplayRestore() }
+            self?.onAIChanged?()
             self?.transfer.setWatching(count > 0)
         }
         transfer.onClipboardEvent = { [weak engine] frame in
-            engine?.broadcastBinary(frame)
+            engine?.broadcastClipboard(frame)
         }
         AppUpdater.shared.onStateChanged = { [weak engine] update in
             if let frame = BinaryControlFrame.encodeHostUpdate(from: update) {
@@ -225,6 +234,7 @@ final class HostController {
 
     func handle(_ req: HostRequest) async -> HostResponse {
         do {
+            try requirePermissions(req)
             if let syncPayload = try handleSyncRoute(req) {
                 return try .json(syncPayload)
             }
@@ -282,6 +292,14 @@ final class HostController {
                     throw PlatformError("Session closed.", status: 404)
                 }
                 response = stats
+            case ("GET", "/api/ai"), ("POST", "/api/ai"):
+                response = try handleAI(req)
+            case ("POST", "/api/ai/step"):
+                response = try handleAIStep(req)
+            case ("GET", "/api/ai/ask"), ("POST", "/api/ai/ask"):
+                response = try handleAIAsk(req)
+            case ("GET", "/api/devices"), ("POST", "/api/devices"):
+                response = try handleDevices(req)
             case ("GET", "/api/drop-target"), ("POST", "/api/drop-target"):
                 response = try await handleDropTarget(req)
             case ("POST", "/api/clipboard"):

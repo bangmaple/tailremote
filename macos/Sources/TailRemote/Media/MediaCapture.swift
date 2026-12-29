@@ -107,10 +107,16 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var dropRetryTimer: DispatchSourceTimer?
     private var inPostStopPhase = false
     private var activeStreamID: ObjectIdentifier?
+    private var held = false
 
     deinit {
         settleTimer?.cancel()
         dropRetryTimer?.cancel()
+    }
+
+    /// While held, nothing is encoded: an AI session that nobody has allowed yet sees no picture.
+    func setHeld(_ value: Bool) {
+        queue.async { self.held = value }
     }
 
     func viewerHasPicture() {
@@ -235,6 +241,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func pushFrameLocked(_ image: CVPixelBuffer, timestampNs: Int64, forceKeyFrame: Bool) {
+        guard !held else { return }
         let stampNs = max(lastSubmissionNs + 1_000_000, timestampNs)
         lastSubmissionNs = stampNs
         transport.pushVideoFrame(image, timestampNs: stampNs, forceKeyFrame: forceKeyFrame)

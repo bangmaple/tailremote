@@ -1,3 +1,4 @@
+@preconcurrency import UserNotifications
 import AppKit
 import Carbon
 import Network
@@ -124,8 +125,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             },
             registerFolder: { _ = transfer.registerProbedFolder($0) },
-            localKeyURL: localKeyURL
+            localKeyURL: localKeyURL,
+            filePermission: { [host] clientIP, direct, local in
+                await host.mayTransferFiles(clientIP: clientIP, direct: direct, local: local)
+            }
         )
+        host.onAIChanged = { [weak self] in self?.mainWindow?.model.refreshLocal() }
+        host.notifyAIStarted = { name in
+            let center = UNUserNotificationCenter.current()
+            let content = UNMutableNotificationContent()
+            content.title = "TailRemote"
+            content.body = AppLanguage.t("aiControl.started", ["name": name])
+            center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+                guard granted else { return }
+                center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            }
+        }
         host.onDirectConfigChanged = { [server] config, done in
             guard let server else { done(nil); return }
             Task {

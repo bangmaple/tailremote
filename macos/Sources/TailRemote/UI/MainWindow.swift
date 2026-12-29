@@ -59,6 +59,8 @@ final class HubViewController: NSViewController {
     private var peerRowsByID: [String: PeerRow] = [:]
     private var renderedPeerIDs: [String] = []
     private var renderedState: HubState?
+    private let aiLabel = NSTextField(wrappingLabelWithString: "")
+    private lazy var aiStopButton = NSButton(title: "", target: self, action: #selector(stopAI(_:)))
 
     init(model: HubViewModel, onDesiredHeight: ((CGFloat) -> Void)? = nil) {
         self.model = model
@@ -183,6 +185,12 @@ final class HubViewController: NSViewController {
 
         peersCard.addSubview(peersStack)
         peersStack.pinEdges(to: peersCard)
+
+        aiLabel.font = .systemFont(ofSize: 12.5)
+        aiLabel.textColor = .secondaryLabelColor
+        aiLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        aiStopButton.setContentHuggingPriority(.required, for: .horizontal)
+        bodyStack.addArrangedSubview(HubTheme.makeStack([aiLabel, HubTheme.makeSpacer(priority: .init(1)), aiStopButton], orientation: .horizontal, alignment: .centerY, spacing: 8))
 
         let devicesSection = HubTheme.makeStack([devicesHeader, emptyCard, peersCard], orientation: .vertical, alignment: .width, spacing: 9)
         bodyStack.addArrangedSubview(devicesSection)
@@ -312,6 +320,13 @@ final class HubViewController: NSViewController {
             }
         }
 
+        let aiModeText = lang.t("aiControl.\(state.aiMode.rawValue)")
+        aiLabel.stringValue = state.aiName.map {
+            aiModeText + " · " + lang.t(state.aiWaiting ? "aiControl.waiting" : "aiControl.session", ["name": $0])
+        } ?? aiModeText
+        aiStopButton.title = lang.t("aiControl.stop")
+        aiStopButton.isHidden = state.aiName == nil
+
         // Devices section
         devicesTitleLabel.stringValue = lang.t("devices.title")
         let showSpinner = state.discovering && state.peers.isEmpty
@@ -366,6 +381,10 @@ final class HubViewController: NSViewController {
         launchAtLoginCheckbox.state = state.launchAtLogin ? .on : .off
 
         notifyDesiredHeight()
+    }
+
+    @objc private func stopAI(_ sender: Any?) {
+        model.stopAI()
     }
 
     private func makeFooterHoverControl(hoverTint: NSColor, hoverAlpha: CGFloat) -> HubActionControl {

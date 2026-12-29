@@ -16,6 +16,9 @@ struct HubState: Equatable {
     let launchAtLogin: Bool
     let lockScreenAccess: Bool
     let connections: Int
+    var aiMode: AIMode = .off
+    var aiName: String? = nil
+    var aiWaiting = false
     let peers: [DesktopPeer]
     let incomingPeerIDs: Set<String>
     let connectingPeerIDs: [String]
@@ -121,6 +124,15 @@ final class HubViewModel {
     }
     var connections = 0 {
         didSet { if connections != oldValue { notifyChange() } }
+    }
+    var aiMode: AIMode = .off {
+        didSet { if aiMode != oldValue { notifyChange() } }
+    }
+    var aiName: String? {
+        didSet { if aiName != oldValue { notifyChange() } }
+    }
+    var aiWaiting = false {
+        didSet { if aiWaiting != oldValue { notifyChange() } }
     }
     var peers: [DesktopPeer] = [] {
         didSet { if peers != oldValue { notifyChange() } }
@@ -254,6 +266,7 @@ final class HubViewModel {
             launchAtLogin: launchAtLogin,
             lockScreenAccess: lockScreenAccess,
             connections: connections,
+            aiMode: aiMode, aiName: aiName, aiWaiting: aiWaiting,
             peers: peers,
             incomingPeerIDs: incoming,
             connectingPeerIDs: connectingPeerIDs,
@@ -315,6 +328,10 @@ final class HubViewModel {
             }
             let prevConnections = connections
             connections = host.media.sessionCount
+            let aiSession = host.ai.payload(withLog: false)["session"] as? [String: Any]
+            aiMode = host.ai.mode
+            aiName = aiSession?["name"] as? String
+            aiWaiting = aiSession?["state"] as? String == "waiting"
             if prevConnections == 0 && connections > 0 {
                 updater.checkIfStale()
             }
@@ -440,6 +457,12 @@ final class HubViewModel {
                 lan: p.lan, lastSeen: p.lastSeen
             )
         }
+    }
+
+    func stopAI() {
+        do { try host.stopAI() }
+        catch { displayError = error.localizedDescription }
+        refreshLocal()
     }
 
     func copyURL() {
