@@ -9,6 +9,7 @@ mod clipboard;
 mod decoder;
 #[cfg(target_os = "macos")]
 mod h264;
+mod mcp;
 mod media;
 mod net;
 /// Keyboard, pointer and clipboard details of this operating system.
@@ -653,6 +654,10 @@ impl Render for View {
 }
 
 fn main() {
+    // An MCP server over stdio, with no window.
+    if std::env::args().any(|a| a == "--mcp") {
+        return mcp::run();
+    }
     #[cfg(windows)]
     os::precise_timers();
     gpui_platform::application().run(|cx: &mut App| {
