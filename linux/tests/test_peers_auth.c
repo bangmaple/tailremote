@@ -194,7 +194,7 @@ static void test_ai_and_devices_routes(tr_host_t *host, uint16_t main_port, uint
     assert(DIRECT("POST", "/api/ai", "{\"mode\":\"on\"}") == 403);
     assert(LOCAL("POST", "/api/ai", "{\"mode\":\"ask\"}") == 200);
     assert(tr_ai_mode() == TR_AI_ASK);
-    assert(DIRECT("POST", "/api/ai", "{\"do\":\"stop\"}") == 403);
+    assert(DIRECT("POST", "/api/ai", "{\"do\":\"pause\"}") == 404);
     assert(LOCAL("POST", "/api/ai", "{\"do\":\"pause\"}") == 404);
 
     /* The AI's routes belong to the address that owns the session. */
@@ -225,8 +225,10 @@ static void test_ai_and_devices_routes(tr_host_t *host, uint16_t main_port, uint
     snprintf(json, sizeof(json), "{\"do\":\"deny\",\"id\":\"%s\"}", ask);
     assert(LOCAL("POST", "/api/ai", json) == 200);
     assert(LOCAL("GET", path, NULL) == 200 && strstr(body, "deny"));
-    assert(DIRECT("POST", "/api/ai", "{\"mode\":\"off\"}") == 200);
+    /* A Direct Network viewer may stop an AI, not turn AI control on. */
+    assert(DIRECT("POST", "/api/ai", "{\"do\":\"stop\"}") == 200);
     assert(tr_ai_mode() == TR_AI_OFF);
+    assert(DIRECT("POST", "/api/ai", "{\"mode\":\"off\"}") == 200);
     tr_ai_end("s1");
 
     /* Devices: tailnet only, known addresses only, and a change reaches open sessions. */
