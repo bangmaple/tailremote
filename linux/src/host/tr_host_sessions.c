@@ -138,6 +138,11 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
     tr_host_get_caller_ip(host, req, is_direct_req, owner, sizeof(owner));
 
     if (strcmp(req->method, "DELETE") == 0 && sub[0] == '\0') {
+        char why[256] = "";
+        if (tailhttp_query_param(req, "why", why, sizeof(why)) && why[0]) {
+            for (char *c = why; *c; ++c) if ((unsigned char)*c < 0x20 || *c == 0x7f) *c = ' ';
+            fprintf(stderr, "session %.6s: viewer says %s\n", sid, why);
+        }
         bool need_wake = false;
         pthread_mutex_lock(&host->mu);
         tr_session_t *s = find_session_locked(host, sid, owner);

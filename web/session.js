@@ -167,7 +167,8 @@ export function initSession({
     }
     session.pc.close();
     if (deleteRemote && id) {
-      const path = '/api/sessions/' + encodeURIComponent(id);
+      const why = session.why ? '?why=' + encodeURIComponent(session.why.slice(0, 250)) : '';
+      const path = '/api/sessions/' + encodeURIComponent(id) + why;
       fetch(path, { method: 'DELETE', keepalive: pageExit }).catch(() => {});
     }
   }
@@ -398,6 +399,8 @@ export function initSession({
             }
             const diagAfter = await readSessionVideoDiag(pc);
             if (current !== session || firstFrameReady || document.visibilityState !== 'visible' || ov()?.hostUpdating || suppressAutoReconnect) return;
+            // The host logs this, because a phone has no console to read.
+            session.why = `no picture: ${JSON.stringify(diagAfter)} video=${video.videoWidth}/${video.readyState}/${video.paused} dc=${channel.readyState} pc=${pc.connectionState}`;
             const hostCodecs = Array.isArray(getHost()?.codecs) ? getHost().codecs : [];
             const hostSupportsH264 = hostCodecs.length === 0 || hostCodecs.includes('H264');
             if (hevcTracker.record({
