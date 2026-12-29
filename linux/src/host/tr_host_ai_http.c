@@ -46,7 +46,7 @@ static int change(tr_host_t *host, const tr_jv_t *body, bool is_direct_req) {
     const char *action = tr_jv_str(tr_jv_get(body, "do"), "");
     tr_ai_mode_t mode = TR_AI_OFF;
     if (mode_value && !tr_ai_parse_mode(tr_jv_str(mode_value, ""), &mode)) return 400;
-    if (is_direct_req && (!mode_value || mode != TR_AI_OFF || *action)) return 403;
+    if (is_direct_req && mode_value && mode != TR_AI_OFF) return 403;
     if (mode_value) {
         bool saved = tr_ai_set_mode(mode);
         if (mode == TR_AI_OFF) end_ai_session(host, "AI control turned off");
