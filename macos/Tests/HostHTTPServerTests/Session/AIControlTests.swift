@@ -367,6 +367,8 @@ final class AIRouteTests: XCTestCase {
         }
         XCTAssertEqual(HostHTTPServer.staticResource(for: "/settings/assets/a.js")?.file, "settings/assets/a.js")
         XCTAssertNil(HostHTTPServer.staticResource(for: "/settings/assets/../index.html"))
+        XCTAssertEqual(HostHTTPServer.staticResource(for: "/i18n/vi.json")?.file, "i18n/vi.json")
+        XCTAssertNil(HostHTTPServer.staticResource(for: "/i18n/../index.html"))
         XCTAssertNil(HostHTTPServer.staticResource(for: "/settings/other.js"))
     }
 }

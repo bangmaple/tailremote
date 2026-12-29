@@ -505,6 +505,10 @@ actor HostHTTPServer {
         if path == "/settings" || path == "/settings/" {
             return ("settings/index.html", "text/html; charset=utf-8")
         }
+        // Vietnamese is the one language that is not on the download server.
+        if path == "/i18n/vi.json" {
+            return ("i18n/vi.json", "application/json")
+        }
         // The bundle ships read-only web assets: flat, plus the settings page's own folder.
         let file = String(path.dropFirst())
         let name = file.hasPrefix("settings/assets/") ? file.dropFirst("settings/assets/".count) : file[...]

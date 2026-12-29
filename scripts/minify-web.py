@@ -401,8 +401,8 @@ def _check_web_dir(web_dir: str) -> int:
         if rc != 0:
             return rc
         if os.path.isdir(os.path.join(web_dir, "i18n")):
-            assert not os.path.exists(os.path.join(full_dir, "i18n")), (
-                "Staged web bundle must not retain external i18n/ directory"
+            assert os.listdir(os.path.join(full_dir, "i18n")) == ["vi.json"], (
+                "Staged web bundle must keep only i18n/vi.json"
             )
             for lang in EXTERNAL_I18N_LOCALES:
                 assert os.path.isfile(os.path.join(export_dir, f"{lang}.json")), (
@@ -573,7 +573,10 @@ def _minify_dir(web_dir: str, use_esbuild: bool = True, export_i18n_dir: str | N
             return 1
         if export_i18n_dir:
             _export_i18n_packs(packs, export_i18n_dir)
-        shutil.rmtree(i18n_dir)
+        # The host itself serves Vietnamese: it is not on the download server.
+        for name in os.listdir(i18n_dir):
+            if name != "vi.json":
+                os.remove(os.path.join(i18n_dir, name))
 
     bundled_js = False
     removed_js: set[str] = set()
