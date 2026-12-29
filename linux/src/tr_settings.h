@@ -73,6 +73,10 @@ void tr_settings_write_server(tr_jb_t *jb, const tr_server_settings_t *s);
 void tr_settings_load_server(tr_server_settings_t *out);
 bool tr_settings_save_server(const tr_server_settings_t *s);
 
+/* "aiControl" in the settings file; `out` is empty when it is missing. */
+void tr_settings_load_ai_mode(char *out, size_t cap);
+bool tr_settings_save_ai_mode(const char *mode);
+
 bool tr_settings_is_valid_device_id(const char *s);
 bool tr_settings_load_or_create_device_id(char *out, size_t cap);
 

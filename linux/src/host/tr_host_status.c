@@ -1,4 +1,5 @@
 #include "tr_host_internal.h"
+#include "tr_host_permissions.h"
 #include "capture/drm/tr_capture_hdr_display.h"
 #include "capture/tr_portal_session.h"
 #include "tr_settings.h"
@@ -43,6 +44,10 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
             tr_capture_display_hdr(&displays[i]) && tr_encoder_supports_hdr10();
 
     bool local = tr_host_is_local_request(host, req, is_direct_req);
+    char caller[64];
+    tr_host_get_caller_ip(host, req, is_direct_req, caller, sizeof(caller));
+    bool gamepad = !tr_host_off(host, TR_OFF_INPUT) && tr_gamepad_available() &&
+                   !(tr_devices_off(tr_host_device_address(is_direct_req, caller)) & TR_OFF_INPUT);
     bool hevc = tr_encoder_supports_hevc();
     bool cap_vdisp = tr_capture_supports_virtual_display();
     bool cap_modes = cap_vdisp;
@@ -74,6 +79,8 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
     }
     tr_jb_kv_bool(&jb, "accessibility", true);
     tr_jb_kv_bool(&jb, "stylus", tr_stylus_uinput_available());
+    tr_jb_kv_bool(&jb, "gamepad", gamepad);
+    tr_jb_kv_str(&jb, "aiControl", tr_ai_mode_name(tr_ai_mode()));
 
     tr_jb_kv_arr_begin(&jb, "codecs");
     if (hevc) tr_jb_str(&jb, "H265");

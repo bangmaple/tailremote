@@ -13,6 +13,8 @@
 
 void tailrtc_get_stats(tailrtc_t *rtc, tailrtc_stats_t *out) { (void)rtc; memset(out, 0, sizeof(*out)); }
 
+void tr_input_release_all(tr_input_t *in) { (void)in; }
+
 static bool g_tailscale_installed = false;
 
 bool tr_tailscale_is_installed(void) { return g_tailscale_installed; }

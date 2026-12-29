@@ -370,8 +370,13 @@ void tr_panel_compute_layout(const tr_gfx_t *g, int w, int h, const tr_panel_sta
     /* 4. My Devices Section */
     l->peers_title_y = l->share_card.y + l->share_card.h + 18.0;
     double peers_y = l->peers_title_y + 24.0;
+    double ai_h = st && st->ai_mode[0] ? (double)TR_AI_ROW_H : 0.0;
+    l->ai_row = (tr_rect_t){ ox + m, l->footer.y - ai_h, cw, ai_h };
+    l->ai_stop = st && st->ai_session[0]
+        ? (tr_rect_t){ ox + m + cw - 56.0, l->ai_row.y + (ai_h - 24.0) * 0.5, 56.0, 24.0 }
+        : (tr_rect_t){ 0.0, 0.0, 0.0, 0.0 };
     l->body_viewport = (tr_rect_t){ ox, oy + TR_HEADER_H, content_w,
-                                       l->footer.y - oy - TR_HEADER_H };
+                                       l->footer.y - oy - TR_HEADER_H - ai_h };
     double peers_h = st && st->peer_count
         ? (double)st->peer_count * TR_PEER_ROW_H + 2.0 * TR_PEERS_PAD_Y : 72.0;
 
@@ -513,6 +518,10 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
         h.kind = (st->update_available && st->update_latest[0])
                      ? TR_HIT_FOOTER_UPDATE
                      : TR_HIT_FOOTER_VERSION;
+        return h;
+    }
+    if (rect_contains(l->ai_stop, x, y)) {
+        h.kind = TR_HIT_AI_STOP;
         return h;
     }
     if (rect_contains(l->settings_hit, x, y)) {

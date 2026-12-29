@@ -319,6 +319,7 @@ bool tr_panel_local_http_request(uint16_t port, const char *method, const char *
         rlen = snprintf(req, sizeof(req),
                         "%s %s HTTP/1.1\r\n"
                         "Host: 127.0.0.1:%u\r\n"
+                        "X-TailRemote: 1\r\n"
                         "Origin: http://127.0.0.1:%u\r\n"
                         "%s"
                         "Content-Type: application/json\r\n"
@@ -329,6 +330,7 @@ bool tr_panel_local_http_request(uint16_t port, const char *method, const char *
         rlen = snprintf(req, sizeof(req),
                         "%s %s HTTP/1.1\r\n"
                         "Host: 127.0.0.1:%u\r\n"
+                        "X-TailRemote: 1\r\n"
                         "%s"
                         "Connection: close\r\n\r\n",
                         method, path, (unsigned)port, local_hdr);
@@ -368,6 +370,26 @@ bool tr_panel_local_http_request(uint16_t port, const char *method, const char *
     return status > 0;
 }
 
+static void fetch_ai(uint16_t port, tr_panel_state_t *st) {
+    char buf[8192];
+    const char *body = NULL;
+    size_t blen = 0;
+    int status = 0;
+    st->ai_mode[0] = st->ai_session[0] = '\0';
+    if (!tr_panel_local_http_request(port, "GET", "/api/ai", NULL, 350, buf, sizeof(buf), &body, &blen, &status) ||
+        status != 200 || blen == 0) {
+        return;
+    }
+    tr_jv_t *root = tr_json_parse(body, blen);
+    snprintf(st->ai_mode, sizeof(st->ai_mode), "%s", tr_jv_str(tr_jv_get(root, "mode"), ""));
+    const tr_jv_t *session = tr_jv_get(root, "session");
+    if (tr_jv_is_obj(session)) {
+        snprintf(st->ai_session, sizeof(st->ai_session), "%s · %s", tr_jv_str(tr_jv_get(session, "name"), "AI"),
+                 tr_jv_str(tr_jv_get(session, "state"), ""));
+    }
+    tr_json_free(root);
+}
+
 static bool fetch_local_status_port(uint16_t port, tr_panel_state_t *st) {
     char buf[32768];
     const char *body = NULL;
@@ -387,6 +409,7 @@ static bool fetch_local_status_port(uint16_t port, tr_panel_state_t *st) {
 
     st->host_running = true;
     st->host_port = port;
+    fetch_ai(port, st);
     const char *name = tr_jv_str(tr_jv_get(root, "name"), NULL);
     if (name && name[0]) snprintf(st->hostname, sizeof(st->hostname), "%s", name);
 
@@ -619,6 +642,8 @@ bool tr_panel_merge_live_state(tr_panel_state_t *dst, const tr_panel_state_t *sr
     if (src->host_running) {
         if (dst->host_port != src->host_port) { dst->host_port = src->host_port; changed = true; }
         if (dst->active_sessions != src->active_sessions) { dst->active_sessions = src->active_sessions; changed = true; }
+        changed |= copy_str_changed(dst->ai_mode, sizeof(dst->ai_mode), src->ai_mode);
+        changed |= copy_str_changed(dst->ai_session, sizeof(dst->ai_session), src->ai_session);
         if (dst->direct_enabled != src->direct_enabled) { dst->direct_enabled = src->direct_enabled; changed = true; }
         if (dst->direct_port != src->direct_port) { dst->direct_port = src->direct_port; changed = true; }
         changed |= copy_str_changed(dst->direct_token, sizeof(dst->direct_token), src->direct_token);

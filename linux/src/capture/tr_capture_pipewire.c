@@ -316,6 +316,23 @@ static void emit_buffer(tr_capture_pw_t *pw, struct pw_buffer *b, bool captured)
 
 }
 
+/* 200 ms after the last new picture it is emitted again, TR_STILL_REPEATS times at the frame pace,
+ * so the encoder sharpens what stays on screen. */
+static void still_arm(tr_capture_pw_t *pw, long long ns) {
+    struct timespec value = { .tv_sec = (time_t)(ns / 1000000000LL), .tv_nsec = (long)(ns % 1000000000LL) };
+    if (pw->still_timer) {
+        pw_loop_update_timer(pw_thread_loop_get_loop(pw->loop), pw->still_timer, &value, NULL, false);
+    }
+}
+
+static void on_pw_still_timer(void *userdata, uint64_t expirations) {
+    (void)expirations;
+    tr_capture_pw_t *pw = userdata;
+    if (atomic_load(&pw->stopping) || !pw->last_buffer || pw->still_left <= 0) return;
+    emit_buffer(pw, pw->last_buffer, false);
+    if (--pw->still_left > 0) still_arm(pw, 1000000000LL / atomic_load(&pw->target_fps));
+}
+
 static void on_pw_settle_event(void *userdata, uint64_t count) {
     (void)count;
     tr_capture_pw_t *pw = userdata;
@@ -369,7 +386,11 @@ static void on_stream_process(void *userdata) {
         }
     }
     /* A pointer move alone changes the picture only when the pointer is drawn into it. */
-    if (pw->last_buffer && (captured || atomic_load(&pw->show_cursor))) emit_buffer(pw, pw->last_buffer, captured);
+    if (pw->last_buffer && (captured || atomic_load(&pw->show_cursor))) {
+        emit_buffer(pw, pw->last_buffer, captured);
+        pw->still_left = TR_STILL_REPEATS;
+        still_arm(pw, TR_STILL_AFTER_MS * 1000000LL);
+    }
 }
 
 static const struct pw_stream_events k_pw_stream_events = {
@@ -487,6 +508,7 @@ tr_capture_pw_t *tr_capture_pw_create_ex(tr_portal_session_t *portal, uint32_t n
     pw->settle_event = pw_loop_add_event(pw_thread_loop_get_loop(pw->loop),
                                           on_pw_settle_event, pw);
     if (!pw->settle_event) goto fail_locked;
+    pw->still_timer = pw_loop_add_timer(pw_thread_loop_get_loop(pw->loop), on_pw_still_timer, pw);
     if (pw_thread_loop_start(pw->loop) < 0) {
         pw_stream_disconnect(pw->stream);
         goto fail_locked;
@@ -720,6 +742,10 @@ void tr_capture_pw_destroy(tr_capture_pw_t *pw) {
         if (pw->settle_event) {
             pw_loop_destroy_source(pw_thread_loop_get_loop(loop), pw->settle_event);
             pw->settle_event = NULL;
+        }
+        if (pw->still_timer) {
+            pw_loop_destroy_source(pw_thread_loop_get_loop(loop), pw->still_timer);
+            pw->still_timer = NULL;
         }
         if (pw->last_buffer) {
             pw_stream_queue_buffer(pw->stream, pw->last_buffer);

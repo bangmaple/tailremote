@@ -359,6 +359,18 @@ static void action_rotate_direct_token(tr_wl_panel_t *p) {
     tr_panel_show_toast(p, "Direct Network token rotated", 1600);
 }
 
+static void action_stop_ai(tr_wl_panel_t *p) {
+    char buf[8192];
+    int status = 0;
+    if (!tr_panel_local_http_request(p->state.host_port, "POST", "/api/ai", "{\"do\":\"stop\"}", 1000,
+                                     buf, sizeof(buf), NULL, NULL, &status) || status != 200) {
+        tr_panel_show_toast(p, "Failed to stop AI control", 2000);
+        return;
+    }
+    tr_panel_invalidate_refresh(p);
+    tr_panel_show_toast(p, "AI control is off", 1600);
+}
+
 typedef struct {
     tr_wl_panel_t *panel;
     bool enable;
@@ -670,6 +682,9 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
     }
     case TR_HIT_LAUNCH_LOGIN:
         action_toggle_launch_at_login(p);
+        break;
+    case TR_HIT_AI_STOP:
+        action_stop_ai(p);
         break;
     case TR_HIT_SETTINGS:
         tr_panel_action_settings(p);

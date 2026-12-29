@@ -14,6 +14,8 @@
 #include "tailhttp/tailhttp.h"
 #include "tr_input.h"
 #include "input/tr_stylus_uinput.h"
+#include "input/tr_gamepad_uinput.h"
+#include "tr_host_ai.h"
 #include "tr_json.h"
 #include "tr_settings.h"
 #include "tr_omarchy.h"
@@ -104,6 +106,9 @@ typedef struct tr_session {
     atomic_bool tearing_down;
     atomic_bool capture_dmabuf;
     bool input_off; /* held keys were released when the input switch went off */
+    bool ai;        /* an AI session: video only, input only while it has an open step */
+    atomic_uint device_off; /* TR_OFF_* for this session's device */
+    tr_gamepads_t pads;
     atomic_bool report_cursor; /* the client draws the pointer and wants its position */
     atomic_bool codec_mismatch;
     atomic_uint_least32_t pending_bitrate_bps;
@@ -199,6 +204,21 @@ static inline bool tr_host_off(tr_host_t *host, unsigned bit) {
     return host && (atomic_load(&host->server_off) & bit) != 0;
 }
 
+/* All Direct Network viewers are one device. */
+static inline const char *tr_host_device_address(bool direct, const char *caller) {
+    return direct ? "direct" : caller;
+}
+
+/* The host's own switches and those of the session's device. */
+static inline bool tr_session_off(tr_session_t *s, unsigned bit) {
+    return tr_host_off(s->host, bit) || (atomic_load(&s->device_off) & bit) != 0;
+}
+
+/* An AI never uses the shared input context: releasing its keys there would release a person's. */
+static inline tr_input_t *tr_session_input(tr_session_t *s) {
+    return s->input ? s->input : (s->ai || !s->host ? NULL : s->host->input);
+}
+
 static inline void tr_host_cap_stream(tr_host_t *host, int *fps, uint32_t *bps) {
     int max_fps = atomic_load(&host->server_max_fps);
     uint32_t max_bps = (uint32_t)atomic_load(&host->server_max_mbps) * 1000000u;
@@ -209,6 +229,13 @@ static inline void tr_host_cap_stream(tr_host_t *host, int *fps, uint32_t *bps) 
 /* tr_host_settings.c */
 void tr_host_server_settings_set(tr_host_t *host, const tr_server_settings_t *s);
 void tr_host_handle_settings(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
+void tr_host_kick_session(tr_host_t *host, const char *id, const char *why);
+
+/* tr_host_ai_http.c */
+void tr_host_handle_ai(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req, bool is_direct_req);
+
+/* tr_host_devices_http.c */
+void tr_host_handle_devices(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req, bool is_direct_req);
 
 /* tr_host_agents.c */
 void tr_host_handle_monitor(tailhttp_conn_t *conn, const tailhttp_req_t *req);

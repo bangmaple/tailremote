@@ -1,5 +1,6 @@
 #include "host/tr_host_internal.h"
 #include "host/tr_tailscale_proxy_peer.h"
+#include "host/tr_host_permissions.h"
 #include "tr_json.h"
 #include "tr_settings.h"
 #include "wol/tr_wol.h"
@@ -57,6 +58,7 @@ tr_capture_backend_t tr_capture_detect_backend(void) { return TR_CAPTURE_BACKEND
 bool tr_capture_display_hdr(const tr_display_t *display) { (void)display; return false; }
 bool tr_stylus_uinput_available(void) { return false; }
 void tr_stylus_uinput_close(tr_stylus_uinput_t *st, tr_input_t *in) { (void)st; (void)in; }
+void tr_capture_request_settle(tr_capture_t *cap) { (void)cap; }
 static int g_input_releases;
 static int g_speaker_switches;
 static bool g_speakers_are_off;
@@ -160,6 +162,96 @@ static http_reply_t send_http(uint16_t port, const char *raw_req) {
         snprintf(rep.body, sizeof(rep.body), "%s", sep + 4);
     }
     return rep;
+}
+
+/* Status of one request; `body` receives the answer's body. POSTs carry the matching Origin. */
+static int ai_request(tr_host_t *host, uint16_t port, bool direct, const char *method, const char *path,
+                      bool native, const char *json, char *body, size_t cap) {
+    char req[2048], auth[256];
+    if (direct) snprintf(auth, sizeof(auth), "Cookie: tr_auth=%s\r\n", host->direct_token);
+    else snprintf(auth, sizeof(auth), TR_LOCAL_KEY_HEADER ": %s\r\n", host->local_key);
+    snprintf(req, sizeof(req),
+             "%s %s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nOrigin: http://127.0.0.1:%u\r\n%s%s"
+             "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
+             method, path, (unsigned)port, (unsigned)port, auth, native ? "X-TailRemote: 1\r\n" : "",
+             json ? strlen(json) : 0, json ? json : "");
+    http_reply_t reply = send_http(port, req);
+    if (body) snprintf(body, cap, "%s", reply.body);
+    return reply.status;
+}
+
+static void test_ai_and_devices_routes(tr_host_t *host, uint16_t main_port, uint16_t direct_port) {
+    char body[4096], json[256];
+#define LOCAL(m, p, j) ai_request(host, main_port, false, m, p, true, j, body, sizeof(body))
+#define DIRECT(m, p, j) ai_request(host, direct_port, true, m, p, true, j, body, sizeof(body))
+    tr_ai_load();
+    tr_devices_load();
+    assert(ai_request(host, main_port, false, "GET", "/api/ai", false, NULL, NULL, 0) == 403);
+    assert(LOCAL("GET", "/api/ai", NULL) == 200);
+    assert(strstr(body, "\"mode\":\"off\"") && strstr(body, "\"session\":null"));
+    assert(LOCAL("GET", "/api/status", NULL) == 200 && strstr(body, "\"aiControl\":\"off\""));
+    assert(LOCAL("POST", "/api/ai", "{\"mode\":\"always\"}") == 400);
+    assert(DIRECT("POST", "/api/ai", "{\"mode\":\"on\"}") == 403);
+    assert(LOCAL("POST", "/api/ai", "{\"mode\":\"ask\"}") == 200);
+    assert(tr_ai_mode() == TR_AI_ASK);
+    assert(DIRECT("POST", "/api/ai", "{\"do\":\"stop\"}") == 403);
+    assert(LOCAL("POST", "/api/ai", "{\"do\":\"pause\"}") == 404);
+
+    /* The AI's routes belong to the address that owns the session. */
+    tr_ai_start("s1", "bot", "100.64.0.9", NULL);
+    assert(LOCAL("POST", "/api/ai/step", "{\"session\":\"s1\",\"text\":\"a\"}") == 404);
+    tr_ai_start("s1", "bot", "127.0.0.1", NULL);
+    assert(LOCAL("POST", "/api/ai/step", "{\"session\":\"s2\",\"text\":\"a\"}") == 404);
+    assert(LOCAL("POST", "/api/ai/step", "{\"session\":\"s1\",\"text\":\"a\"}") == 200);
+    assert(strstr(body, "\"state\":\"waiting\""));
+    assert(LOCAL("POST", "/api/ai", "{\"do\":\"allow\",\"id\":\"nope\"}") == 404);
+    assert(LOCAL("POST", "/api/ai", "{\"do\":\"allow\",\"id\":\"s1\"}") == 200);
+    assert(LOCAL("POST", "/api/ai/step", "{\"session\":\"s1\",\"text\":\"a\",\"x\":1.5}") == 400);
+    assert(LOCAL("POST", "/api/ai/step", "{\"session\":\"s1\",\"text\":\"\"}") == 400);
+    assert(LOCAL("POST", "/api/ai/step", "{\"session\":\"s1\",\"text\":\"Open it\",\"x\":0.5,\"y\":0}") == 200);
+    assert(strstr(body, "\"state\":\"active\""));
+    assert(LOCAL("POST", "/api/ai/ask", "{\"session\":\"s1\",\"text\":\"Delete?\"}") == 200);
+    tr_jv_t *root = tr_json_parse(body, strlen(body));
+    char ask[64];
+    snprintf(ask, sizeof(ask), "%s", tr_jv_str(tr_jv_get(root, "id"), ""));
+    tr_json_free(root);
+    assert(ask[0]);
+    assert(LOCAL("POST", "/api/ai/ask", "{\"session\":\"s1\",\"text\":\"Again?\"}") == 409);
+    char path[128];
+    snprintf(path, sizeof(path), "/api/ai/ask?id=%s", ask);
+    assert(LOCAL("GET", path, NULL) == 200 && strstr(body, "pending"));
+    assert(LOCAL("GET", "/api/ai?log=1", NULL) == 200);
+    assert(strstr(body, "\"text\":\"Open it\"") && strstr(body, "\"event\":\"ask\""));
+    snprintf(json, sizeof(json), "{\"do\":\"deny\",\"id\":\"%s\"}", ask);
+    assert(LOCAL("POST", "/api/ai", json) == 200);
+    assert(LOCAL("GET", path, NULL) == 200 && strstr(body, "deny"));
+    assert(DIRECT("POST", "/api/ai", "{\"mode\":\"off\"}") == 200);
+    assert(tr_ai_mode() == TR_AI_OFF);
+    tr_ai_end("s1");
+
+    /* Devices: tailnet only, known addresses only, and a change reaches open sessions. */
+    assert(DIRECT("GET", "/api/devices", NULL) == 403);
+    assert(LOCAL("POST", "/api/devices", "{\"address\":\"100.64.0.9\",\"off\":[]}") == 404);
+    tr_devices_seen("127.0.0.1", "panel");
+    assert(LOCAL("POST", "/api/devices", "{\"address\":\"127.0.0.1\",\"off\":[\"screen\"]}") == 400);
+    static tr_session_t viewer;
+    viewer.input = (tr_input_t *)&viewer;
+    viewer.host = host;
+    snprintf(viewer.owner, sizeof(viewer.owner), "127.0.0.1");
+    tr_session_t *slot = host->sessions[0];
+    host->sessions[0] = &viewer;
+    g_input_releases = 0;
+    assert(LOCAL("POST", "/api/devices", "{\"address\":\"127.0.0.1\",\"off\":[\"files\",\"input\"]}") == 200);
+    assert(strstr(body, "\"off\":[\"input\",\"files\"]") && strstr(body, "\"can\":["));
+    assert(g_input_releases == 1 && atomic_load(&viewer.device_off) == (TR_OFF_INPUT | TR_OFF_FILES));
+    host->sessions[0] = slot;
+    assert(LOCAL("GET", "/api/files/list?path=", NULL) == 403);
+    assert(LOCAL("GET", "/api/status", NULL) == 200 && strstr(body, "\"gamepad\":false"));
+    tr_devices_load(); /* saved */
+    assert(tr_devices_off("127.0.0.1") == (TR_OFF_INPUT | TR_OFF_FILES));
+    assert(LOCAL("POST", "/api/devices", "{\"address\":\"127.0.0.1\",\"off\":[]}") == 200);
+#undef LOCAL
+#undef DIRECT
 }
 
 static void assert_peer_row_json(const char *body) {
@@ -455,6 +547,8 @@ int main(void) {
         assert(saved.off == 0 && !saved.agents);
         tr_host_server_settings_set(host, &(tr_server_settings_t){0});
     }
+
+    test_ai_and_devices_routes(host, main_port, direct_port);
 
     /* 1. Local panel request -> 200 */
     snprintf(req, sizeof(req),

@@ -48,6 +48,7 @@ static void on_encoded_packet(const tr_encoded_pkt_t *pkt, void *userdata) {
 /* [0x23, x u16, y u16, visible], both axes 0..65535 across the picture. */
 static void report_cursor(tr_session_t *s, const tr_frame_t *frame) {
     if (!atomic_load(&s->report_cursor) || frame->width < 2 || frame->height < 2) return;
+    if (s->ai && tr_ai_waiting(s->id)) return;
     int64_t x = (int64_t)frame->cursor_x * 65535 / (frame->width - 1);
     int64_t y = (int64_t)frame->cursor_y * 65535 / (frame->height - 1);
     x = x < 0 ? 0 : x > 65535 ? 65535 : x;
@@ -158,7 +159,7 @@ static void on_capture_frame(const tr_frame_t *frame, void *userdata) {
         tr_encoder_set_bitrate(s->enc, s->target_bitrate_bps);
     }
 
-    if (!atomic_load(&s->connected)) {
+    if (!atomic_load(&s->connected) || (s->ai && tr_ai_waiting(s->id))) {
         pthread_mutex_unlock(&s->media_mu);
         return;
     }
@@ -201,7 +202,7 @@ static void on_capture_frame(const tr_frame_t *frame, void *userdata) {
 static void on_audio_packet(const uint8_t *opus_data, size_t opus_len,
                             int64_t pts_us, void *userdata) {
     tr_session_t *s = (tr_session_t *)userdata;
-    if (!s || !s->rtc || !opus_data || opus_len == 0 || tr_host_off(s->host, TR_OFF_SOUND)) return;
+    if (!s || !s->rtc || !opus_data || opus_len == 0 || tr_session_off(s, TR_OFF_SOUND)) return;
     uint32_t rtp_ts = (uint32_t)(((uint64_t)pts_us * 48ULL) / 1000ULL);
     tailrtc_send_audio_packet(s->rtc, opus_data, opus_len, rtp_ts);
 }
@@ -212,10 +213,10 @@ static bool clipboard_event(void *ctx, const uint8_t *frame, size_t len, uint64_
     pthread_mutex_lock(&host->mu);
     for (int i = 0; i < TR_MAX_SESSIONS; i++) {
         tr_session_t *s = host->sessions[i];
-        if (!s || !s->clipboard_ready || !atomic_load(&s->connected) ||
+        if (!s || !s->clipboard_ready || s->ai || !atomic_load(&s->connected) ||
             atomic_load(&s->tearing_down)) continue;
         active = true;
-        if (frame && s->rtc && !tr_host_off(host, TR_OFF_CLIPBOARD) && s->clipboard_revision != revision &&
+        if (frame && s->rtc && !tr_session_off(s, TR_OFF_CLIPBOARD) && s->clipboard_revision != revision &&
             tailrtc_send_datachannel_binary(s->rtc, frame, len) >= 0)
             s->clipboard_revision = revision;
     }
@@ -262,8 +263,9 @@ static void on_rtc_disconnected(void *userdata) {
     }
     pthread_mutex_unlock(&s->media_mu);
     if (atomic_load(&s->tearing_down)) return;
-    tr_input_t *in = s->input ? s->input : (s->host ? s->host->input : NULL);
+    tr_input_t *in = tr_session_input(s);
     tr_stylus_uinput_close(&s->stylus, in);
+    tr_gamepads_close(&s->pads);
     if (in) {
         tr_input_release_all(in);
     }
@@ -293,7 +295,7 @@ void tr_host_media_on_datachannel_open(tr_session_t *s, const char *label) {
     if (!s || !s->rtc || !label) return;
     if (strcmp(label, "input") == 0) {
         pthread_mutex_lock(&s->host->mu);
-        s->clipboard_ready = true;
+        s->clipboard_ready = !s->ai;
         s->clipboard_revision = 0;
         pthread_mutex_unlock(&s->host->mu);
         tr_transfer_monitor_clipboard(s->host->transfer, clipboard_event, s->host);
@@ -319,20 +321,9 @@ static void on_rtc_datachannel_open(void *userdata, const char *label) {
     tr_host_media_on_datachannel_open((tr_session_t *)userdata, label);
 }
 
-void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, size_t len) {
-    if (!s || !data || len == 0) return;
-
+/* The input messages 0x01..0x0A, 0x0C and the pen. */
+static void apply_input(tr_session_t *s, const uint8_t *data, size_t len, tr_input_t *in) {
     uint8_t op = data[0];
-    tr_input_t *in = s->input ? s->input : (s->host ? s->host->input : NULL);
-    if ((op >= 0x01 && op <= 0x0A) || op == 0x0C) {
-        bool off = tr_host_off(s->host, TR_OFF_INPUT);
-        if (off && !s->input_off) {
-            tr_stylus_uinput_close(&s->stylus, in);
-            if (in) tr_input_release_all(in);
-        }
-        s->input_off = off;
-        if (off) return;
-    }
 
     if (op == 0x01 && len == 10 && in) {
         uint32_t seq = read_le32(data + 6);
@@ -432,6 +423,49 @@ void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, 
         if (pen_up) tr_host_focus_request(s);
         return;
     }
+}
+
+/* What counts as a person clicking, scrolling or typing: everything but plain movement and pen hover. */
+static bool is_deliberate_input(const uint8_t *data, size_t len) {
+    uint8_t op = data[0];
+    if (op == 0x09) return len == 20 && (data[1] & 0x03u) != 0;
+    return (op >= 0x02 && op <= 0x08) || op == 0x0A || op == 0x0C;
+}
+
+void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, size_t len) {
+    if (!s || !data || len == 0) return;
+
+    uint8_t op = data[0];
+    tr_input_t *in = tr_session_input(s);
+    if ((op >= 0x01 && op <= 0x0A) || op == 0x0C || op == 0x24) {
+        bool off = tr_session_off(s, TR_OFF_INPUT);
+        if (off && !s->input_off) {
+            tr_stylus_uinput_close(&s->stylus, in);
+            if (in) tr_input_release_all(in);
+        }
+        if (off) tr_gamepads_close(&s->pads);
+        s->input_off = off;
+        if (off) return;
+        if (op == 0x24) {
+            if (s->ai) return;
+            if (len == TR_GAMEPAD_MSG_LEN && (data[3] || data[4])) tr_ai_person_input();
+            tr_gamepads_message(&s->pads, data, len);
+            return;
+        }
+        if (s->ai) {
+            /* The pen is not offered to an AI. */
+            if ((op == 0x09 && len == 20) || !tr_ai_input_begin(s->id)) return;
+            apply_input(s, data, len, in);
+            tr_ai_input_end();
+            return;
+        }
+        if (is_deliberate_input(data, len)) tr_ai_person_input();
+        else if (tr_ai_step_open()) return; /* plain movement would pull the pointer from the AI */
+        apply_input(s, data, len, in);
+        return;
+    }
+    /* Video only: nothing else from an AI reaches this computer. */
+    if (s->ai && (op == 0x20 || op == 0x22)) return;
 
     if (op == 0x0B && len == 2) {
         atomic_store(&s->report_cursor, data[1] != 0);
@@ -441,7 +475,7 @@ void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, 
     if (op == 0x22 && len >= 5) {
         /* A zero part count is "camera closed"; with the camera off every message becomes that. */
         static const uint8_t camera_closed[5] = {0x22};
-        if (tr_host_off(s->host, TR_OFF_CAMERA)) {
+        if (tr_session_off(s, TR_OFF_CAMERA)) {
             data = camera_closed;
             len = sizeof(camera_closed);
         }
@@ -450,7 +484,7 @@ void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, 
     }
 
     if (op == 0x20 && len > 1) {
-        if (tr_host_off(s->host, TR_OFF_MICROPHONE)) return;
+        if (tr_session_off(s, TR_OFF_MICROPHONE)) return;
         tr_host_mic_write(s, data + 1, len - 1);
         return;
     }
@@ -530,7 +564,9 @@ void tr_host_teardown_session_resources(tr_session_t *s) {
         s->rtc = NULL;
     }
     tr_host_devices_release(s);
-    tr_stylus_uinput_destroy(&s->stylus, s->input ? s->input : (s->host ? s->host->input : NULL));
+    tr_stylus_uinput_destroy(&s->stylus, tr_session_input(s));
+    tr_gamepads_close(&s->pads);
+    if (s->ai) tr_ai_end(s->id); /* before the input context goes */
     tr_host_focus_destroy(s);
     if (s->input) {
         tr_input_destroy(s->input);
