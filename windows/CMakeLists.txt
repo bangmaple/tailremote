@@ -82,7 +82,7 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc" "${CMAKE_CURRENT_BINAR
 
 add_library(rtc STATIC
   host/json/Json.cpp
-  host/input/Stylus.cpp
+  host/input/Stylus.cpp host/input/Gamepad.cpp
   host/rtc/Input.cpp
   host/rtc/RtcMedia.cpp
   host/rtc/Session.cpp
@@ -235,6 +235,11 @@ if(TAILREMOTE_BUILD_TESTS)
   target_include_directories(test_devices PRIVATE host host/json)
   add_test(NAME test_devices COMMAND test_devices)
 
+  add_executable(test_gamepad tests/test_gamepad.cpp host/input/Gamepad.cpp host/AiControl.cpp host/json/Json.cpp)
+  target_include_directories(test_gamepad PRIVATE host host/json)
+  target_link_libraries(test_gamepad PRIVATE setupapi)
+  add_test(NAME test_gamepad COMMAND test_gamepad)
+
   add_executable(test_capture_fit tests/test_capture_fit.cpp)
   target_include_directories(test_capture_fit PRIVATE host)
   add_test(NAME test_capture_fit COMMAND test_capture_fit)
@@ -276,31 +281,31 @@ if(TAILREMOTE_BUILD_TESTS)
   target_link_libraries(test_direct_network PRIVATE host)
   add_test(NAME test_direct_network COMMAND test_direct_network)
 
-  add_executable(test_input tests/test_input.cpp host/rtc/Input.cpp host/input/Stylus.cpp $<TARGET_OBJECTS:noeh_stubs>)
+  add_executable(test_input tests/test_input.cpp host/rtc/Input.cpp host/input/Stylus.cpp host/input/Gamepad.cpp $<TARGET_OBJECTS:noeh_stubs>)
   target_include_directories(test_input PRIVATE host)
   target_compile_definitions(test_input PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
   if(MSVC)
     target_link_options(test_input PRIVATE $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
   endif()
-  target_link_libraries(test_input PRIVATE $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> user32 wtsapi32)
+  target_link_libraries(test_input PRIVATE $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> user32 wtsapi32 setupapi)
   add_test(NAME test_input COMMAND test_input)
 
-  add_executable(test_stylus tests/test_stylus.cpp host/rtc/Input.cpp host/input/Stylus.cpp $<TARGET_OBJECTS:noeh_stubs>)
+  add_executable(test_stylus tests/test_stylus.cpp host/rtc/Input.cpp host/input/Stylus.cpp host/input/Gamepad.cpp $<TARGET_OBJECTS:noeh_stubs>)
   target_include_directories(test_stylus PRIVATE host)
   target_compile_definitions(test_stylus PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
   if(MSVC)
     target_link_options(test_stylus PRIVATE $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
   endif()
-  target_link_libraries(test_stylus PRIVATE $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> user32 wtsapi32)
+  target_link_libraries(test_stylus PRIVATE $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> user32 wtsapi32 setupapi)
   add_test(NAME test_stylus COMMAND test_stylus)
 
-  add_executable(test_wheel tests/test_wheel.cpp host/rtc/Input.cpp host/input/Stylus.cpp $<TARGET_OBJECTS:noeh_stubs>)
+  add_executable(test_wheel tests/test_wheel.cpp host/rtc/Input.cpp host/input/Stylus.cpp host/input/Gamepad.cpp $<TARGET_OBJECTS:noeh_stubs>)
   target_include_directories(test_wheel PRIVATE host)
   target_compile_definitions(test_wheel PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
   if(MSVC)
     target_link_options(test_wheel PRIVATE $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
   endif()
-  target_link_libraries(test_wheel PRIVATE $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> user32 wtsapi32)
+  target_link_libraries(test_wheel PRIVATE $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> user32 wtsapi32 setupapi)
   add_test(NAME test_wheel COMMAND test_wheel)
 
   add_executable(test_tailnet_serve tests/test_tailnet_serve.cpp host/json/Json.cpp)

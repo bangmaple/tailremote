@@ -22,6 +22,9 @@ public:
     // True for pointer movement with nothing pressed: not a person "doing" something.
     static bool isPlainMove(const uint8_t* data, size_t len, bool buttonHeld);
 
+    // True for a gamepad frame with nothing pressed: viewers repeat it while a pad is only connected.
+    static bool isIdlePad(const uint8_t* data, size_t len);
+
     void setLogPath(std::wstring path);
     std::string mode() const;
     bool setMode(std::string_view mode); // "off" also ends the session

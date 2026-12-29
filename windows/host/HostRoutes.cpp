@@ -1,5 +1,6 @@
 #include "HostInternal.h"
 #include "DisplayModes.h"
+#include "input/Gamepad.h"
 #include "input/Stylus.h"
 #include "media/DesktopSync.h"
 #include "Service.h"
@@ -295,7 +296,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                .set("screenRecording", !outputs.empty())
                .set("accessibility", true)
                .set("aiControl", state.ai.mode())
-               .set("stylus", stylusSupported());
+               .set("stylus", stylusSupported())
+               .set("gamepad", Gamepads::available());
         auto codecs = payload.addArr("codecs");
         if (rtc.hevcSupported()) codecs.push("H265");
         codecs.push("H264");

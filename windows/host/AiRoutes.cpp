@@ -64,11 +64,14 @@ void installInputFilter(HostState& state, Session& session, const std::string& i
     if (ai) {
         session.setInputBlocked(true);
         session.setVideoHeld(true);
-        session.setInputFilter([&state, id](const uint8_t*, size_t, bool) { return state.ai.allowsInput(id); });
+        session.setInputFilter([&state, id](const uint8_t* data, size_t len, bool) {
+            return !(len && data[0] == 0x24) && state.ai.allowsInput(id); // an AI gets no gamepad
+        });
         return;
     }
     session.setInputFilter([&state](const uint8_t* data, size_t len, bool buttonHeld) {
         if (AiControl::isPlainMove(data, len, buttonHeld)) return !state.ai.stepOpen();
+        if (AiControl::isIdlePad(data, len)) return true;
         if (state.ai.personActivity()) {
             std::shared_ptr<Session> held;
             {

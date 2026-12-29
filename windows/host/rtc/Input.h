@@ -1,4 +1,5 @@
 #pragma once
+#include "../input/Gamepad.h"
 #include "input/Stylus.h"
 #include <windows.h>
 #include <cstdint>
@@ -49,6 +50,7 @@ private:
     bool hasPointerSeq_ = false;
     bool closed_ = false;
     bool blocked_ = false;
+    Gamepads gamepads_;
     double wheelX_ = 0.0;
     double wheelY_ = 0.0;
     bool magnifyActive_ = false;

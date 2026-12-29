@@ -55,6 +55,15 @@ bool AiControl::isPlainMove(const uint8_t* data, size_t len, bool buttonHeld) {
     return data[0] == 0x01 || (data[0] == 0x09 && len == 20 && (data[1] & 0x03u) == 0);
 }
 
+bool AiControl::isIdlePad(const uint8_t* data, size_t len) {
+    if (!data || len != 15 || data[0] != 0x24 || data[3] || data[4] || data[5] || data[6]) return false;
+    for (size_t at = 7; at < 15; at += 2) {
+        const int axis = static_cast<int16_t>(data[at] | (data[at + 1] << 8));
+        if (axis > 8000 || axis < -8000) return false; // XInput's usual stick dead zone
+    }
+    return true;
+}
+
 void AiControl::setLogPath(std::wstring path) {
     std::lock_guard lock(mutex_);
     logPath_ = std::move(path);
