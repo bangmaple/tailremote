@@ -153,6 +153,11 @@ set(TR_LINUX_SOURCES
   src/host/tr_host_settings.c
   src/host/tr_host_agents.c
   src/host/tr_host_monitor.c
+  src/host/tr_host_ai.c
+  src/host/tr_host_ai_http.c
+  src/host/tr_host_permissions.c
+  src/host/tr_host_devices_http.c
+  src/input/tr_gamepad_uinput.c
   src/tr_agents.c
   src/tr_agents_term.c
   src/host/tr_update.c
@@ -383,6 +388,8 @@ if(BUILD_TESTING)
   add_executable(test_direct_token_persistence
     tests/contracts/test_direct_token_persistence.c
     src/host/tr_host.c
+    src/host/tr_host_ai.c
+    src/host/tr_host_permissions.c
     src/tr_settings.c
     src/tr_json.c
   )
@@ -632,6 +639,11 @@ if(BUILD_TESTING)
 
   add_executable(test_peers_auth
     tests/test_peers_auth.c
+    src/host/tr_host_ai.c
+    src/host/tr_host_ai_http.c
+    src/host/tr_host_permissions.c
+    src/host/tr_host_devices_http.c
+    src/input/tr_gamepad_uinput.c
     src/host/tr_host_http.c
     src/host/tr_host_peers.c
     src/host/tr_host_status.c
@@ -667,6 +679,26 @@ if(BUILD_TESTING)
   target_link_libraries(test_peers_auth PRIVATE tailhttp dl pthread)
   add_test(NAME test_peers_auth COMMAND test_peers_auth)
 
+  add_executable(test_host_ai
+    tests/test_host_ai.c
+    src/host/tr_host_ai.c
+    src/host/tr_host_permissions.c
+    src/input/tr_gamepad_uinput.c
+    src/tr_settings.c
+    src/tr_json.c
+  )
+  target_include_directories(test_host_ai PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  )
+  target_compile_definitions(test_host_ai PRIVATE _GNU_SOURCE)
+  target_compile_options(test_host_ai PRIVATE
+    -Wall -Wextra -Werror
+    $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
+  )
+  target_link_libraries(test_host_ai PRIVATE pthread)
+  add_test(NAME test_host_ai COMMAND test_host_ai)
+
   add_executable(test_mdns
     tests/test_mdns.c
     src/mdns/tr_mdns.c
@@ -686,6 +718,10 @@ if(BUILD_TESTING)
     tests/test_host_media_wire.c
     src/host/focus/tr_host_focus.c
     src/host/tr_host_media.c
+    src/host/tr_host_ai.c
+    src/input/tr_gamepad_uinput.c
+    src/tr_settings.c
+    src/tr_json.c
     src/input/tr_stylus_uinput.c
     src/capture/tr_cursor_hash.c
   )
@@ -707,6 +743,10 @@ if(BUILD_TESTING)
     tests/contracts/test_stylus_wire.c
     src/host/focus/tr_host_focus.c
     src/host/tr_host_media.c
+    src/host/tr_host_ai.c
+    src/input/tr_gamepad_uinput.c
+    src/tr_settings.c
+    src/tr_json.c
     src/input/tr_stylus_uinput.c
     src/capture/tr_cursor_hash.c
   )

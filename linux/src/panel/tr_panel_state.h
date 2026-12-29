@@ -55,6 +55,8 @@ typedef struct {
     bool host_running;
     uint16_t host_port;
     int active_sessions;
+    char ai_mode[8];       /* "off", "ask" or "on"; empty when the host has no AI control */
+    char ai_session[320];  /* "<name> · <state>" while an AI session runs */
     int display_count;
     bool launch_at_login;
     bool server_decorations;

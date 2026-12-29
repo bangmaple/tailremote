@@ -480,6 +480,23 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, double scale_x, double scal
         tr_panel_path_rounded_rect(g, cr, thumb.x, thumb.y, thumb.w, thumb.h, 1.75);
         tr_panel_set_color(g, cr, tr_panel_rgba_with_alpha(pal->fg, 0.24));
         g->fill(cr);
+    /* AI control: the mode, the running session and Stop */
+    if (l->ai_row.h > 0.0) {
+        char ai_text[384];
+        snprintf(ai_text, sizeof(ai_text), "AI control: %s%s%s", st->ai_mode,
+                 st->ai_session[0] ? " — " : "", st->ai_session);
+        double text_w = l->ai_row.w - (l->ai_stop.w > 0.0 ? l->ai_stop.w + 8.0 : 0.0);
+        tr_panel_draw_text_box(g, cr, ai_text, l->ai_row.x, l->ai_row.y, text_w, l->ai_row.h,
+                               &f_footer, st->ai_session[0] ? pal->warning : pal->fg_secondary);
+        if (l->ai_stop.w > 0.0) {
+            bool stop_hot = (hovered.kind == TR_HIT_AI_STOP);
+            tr_panel_fill_stroke_rounded_rect(g, cr, l->ai_stop.x, l->ai_stop.y, l->ai_stop.w, l->ai_stop.h, 6.0,
+                                              stop_hot ? pal->press : pal->hover, pal->warning_border, 1.0);
+            tr_panel_draw_text_box(g, cr, "Stop", l->ai_stop.x + 15.0, l->ai_stop.y, l->ai_stop.w - 15.0,
+                                   l->ai_stop.h, &f_footer, pal->fg);
+        }
+    }
+
     }
 
     /* 7. Refined Subtle Footer Bar: Left muted version | Right Launch at Login */

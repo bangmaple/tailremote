@@ -1,4 +1,6 @@
 #include "tr_host_internal.h"
+#include "tr_host_permissions.h"
+#include "tr_omarchy.h"
 #include "util/tr_curl.h"
 
 #include <unistd.h>
@@ -86,6 +88,30 @@ static void release_pending_offer(tr_host_t *host, uint64_t offer_id) {
     bool need_wake = tr_host_update_idle_state_locked(host);
     pthread_mutex_unlock(&host->mu);
     if (need_wake) tr_host_wake_reaper(host);
+}
+
+/* The name a device has in the tailnet, or its address. */
+static void device_name(tr_host_t *host, const char *address, char *out, size_t cap) {
+    snprintf(out, cap, "%s", strcmp(address, "direct") ? address : "Direct Network");
+    pthread_mutex_lock(&host->mu);
+    for (size_t i = 0; i < host->ts.peer_count; ++i) {
+        const tr_ts_peer_t *p = &host->ts.peers[i];
+        if (strcmp(p->ipv4, address) && strcmp(p->ipv6, address)) continue;
+        if (p->hostname[0]) snprintf(out, cap, "%s", p->hostname);
+        break;
+    }
+    pthread_mutex_unlock(&host->mu);
+}
+
+static void notify_ai_session(const char *name, bool waiting) {
+    char body[TR_AI_NAME_CAP + 96];
+    snprintf(body, sizeof(body), "%s %s", name,
+             waiting ? "wants to use this computer. Open TailRemote to allow it." : "is using this computer.");
+    /* Some notification services read markup; the name comes from the network. */
+    for (char *c = body; *c; ++c) {
+        if (*c == '<' || *c == '&') *c = ' ';
+    }
+    (void)tr_omarchy_notify("TailRemote AI control", body);
 }
 
 static bool is_desktop_peer_os(const char *os) {
@@ -183,6 +209,37 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
 
     char owner[64];
     tr_host_get_caller_ip(host, req, is_direct_req, owner, sizeof(owner));
+
+    const tr_jv_t *agent_v = tr_jv_get(body, "agent");
+    bool ai = agent_v != NULL;
+    char agent[TR_AI_NAME_CAP] = "";
+    if (ai) {
+        const char *error = NULL;
+        int status = 400;
+        if (!tr_ai_text(tr_jv_str(agent_v, NULL), 64, true, agent, sizeof(agent)) ||
+            strncmp(client_id, "ai-", 3) != 0) {
+            error = "Invalid agent or clientId";
+        } else if (tr_ai_mode() == TR_AI_OFF) {
+            status = 403;
+            error = "AI control is turned off on this computer.";
+        } else {
+            pthread_mutex_lock(&host->mu);
+            for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
+                const tr_session_t *e = host->sessions[i];
+                if (e && e->ai && strcmp(e->client_id, client_id)) {
+                    status = 409;
+                    error = "Another AI is using this computer.";
+                }
+            }
+            pthread_mutex_unlock(&host->mu);
+        }
+        if (error) {
+            tr_json_free(body);
+            tailhttp_send_error(conn, status, error, NULL, false);
+            return;
+        }
+        want_audio = redirect_audio = switch_direction = false;
+    }
 
     /* Check capacity and reserve pending offer before reverse-control probe and display enumeration */
     tr_host_reap_stale_sessions(host);
@@ -348,9 +405,11 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     double min_mbps = tr_jv_num(tr_jv_get(body, "minBitrateMbps"), 0.3);
     s->min_bitrate_bps = min_mbps >= 0.3 && min_mbps * 1e6 <= max_bps ? (uint32_t)(min_mbps * 1e6) : 300000u;
     if (s->target_bitrate_bps < s->min_bitrate_bps) s->target_bitrate_bps = s->min_bitrate_bps;
+    s->ai = ai;
+    atomic_init(&s->device_off, tr_devices_off(tr_host_device_address(is_direct_req, owner)));
     s->show_cursor = show_cursor;
     s->audio_enabled = want_audio;
-    s->redirect_audio = redirect_audio;
+    s->redirect_audio = redirect_audio && !(atomic_load(&s->device_off) & TR_OFF_SOUND);
     s->host = host;
     s->created_ms = tr_host_now_ms();
     pthread_mutex_init(&s->media_mu, NULL);
@@ -428,6 +487,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     bool need_wake = false;
     tr_session_t *displaced[TR_MAX_SESSIONS];
     int displaced_count = 0;
+    const char *ai_refused = NULL;
     pthread_mutex_lock(&host->mu);
     stopping_now = host->stopping;
     session_locked = host->session_locked;
@@ -437,8 +497,27 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
          host->direct_auth_gen != offer_direct_gen)) {
         direct_revoked = true;
     }
-    if (!stopping_now && !session_locked && !direct_revoked && !offer_invalidated) {
-        if (s->client_id[0]) {
+    /* An AI takes a free place or its own; it never displaces a person. */
+    if (s->ai) {
+        int others = 0;
+        for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
+            const tr_session_t *e = host->sessions[i];
+            if (!e || !strcmp(e->client_id, s->client_id)) continue;
+            ++others;
+            if (e->ai) ai_refused = "Another AI is using this computer.";
+        }
+        int limit = atomic_load(&host->server_max_viewers);
+        if (!ai_refused && others >= (limit ? limit : 4)) ai_refused = "Too many devices are connected.";
+        if (tr_ai_mode() == TR_AI_OFF) ai_refused = "AI control is turned off on this computer.";
+    }
+    if (!stopping_now && !session_locked && !direct_revoked && !offer_invalidated && !ai_refused) {
+        if (s->ai) {
+            for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
+                tr_session_t *existing = host->sessions[i];
+                if (existing && !strcmp(existing->client_id, s->client_id)) displaced[displaced_count++] = existing;
+            }
+            for (int i = 0; i < displaced_count; ++i) tr_host_detach_session_locked(host, displaced[i]);
+        } else if (s->client_id[0]) {
             /* TR_MAX_VIEWERS devices may view at once; a newcomer past that displaces the oldest. */
             for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
                 tr_session_t *existing = host->sessions[i];
@@ -446,8 +525,9 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
                 int newer = 0;
                 for (int j = 0; j < TR_MAX_SESSIONS; ++j) {
                     const tr_session_t *e = host->sessions[j];
+                    /* An AI gives up its place before any person does. */
                     if (e && strcmp(e->client_id, s->client_id) && strcmp(e->client_id, existing->client_id) &&
-                        e->created_ms > existing->created_ms) ++newer;
+                        (e->ai != existing->ai ? existing->ai : e->created_ms > existing->created_ms)) ++newer;
                 }
                 int limit = atomic_load(&host->server_max_viewers);
                 if (newer >= (limit ? limit : 4) - 1) displaced[displaced_count++] = existing;
@@ -467,6 +547,9 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
                 s->startup_started = true;
                 host->sessions[i] = s;
                 tr_vdisp_on_session_attached(&host->vdisp, s->display_id);
+                if (s->ai) tr_ai_start(s->id, agent, owner, s->input);
+                /* The permissions may have changed while the offer was negotiated. */
+                atomic_store(&s->device_off, tr_devices_off(tr_host_device_address(s->direct, owner)));
                 published = true;
                 tr_host_refresh_idle_inhibit_locked(host);
                 break;
@@ -493,8 +576,11 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
 
     fprintf(stderr, "offer from %s client %.6s session %.6s: %s\n", owner, s->client_id, s->id, published ? "accepted" : "rejected");
     if (!published) {
+        s->ai = false; /* never started */
         tr_host_teardown_session_resources(s);
-        if (direct_revoked) {
+        if (ai_refused) {
+            tailhttp_send_error(conn, strncmp(ai_refused, "AI control", 10) ? 409 : 403, ai_refused, NULL, false);
+        } else if (direct_revoked) {
             tailhttp_send_error(conn, 401, "Direct Network token revoked", NULL, false);
         } else if (session_locked) {
             tailhttp_send_error(conn, 409, "The host is locked. Unlock it on the host, then reconnect.",
@@ -511,6 +597,12 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         }
         return;
     }
+
+    char name[128];
+    const char *device = tr_host_device_address(is_direct_req, owner);
+    device_name(host, device, name, sizeof(name));
+    tr_devices_seen(device, name);
+    if (ai) notify_ai_session(agent, tr_ai_mode() == TR_AI_ASK);
 
     tr_jb_t jb;
     tr_jb_init(&jb, strlen(answer_sdp) + 128);

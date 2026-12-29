@@ -1,4 +1,5 @@
 #include "tr_host_internal.h"
+#include "tr_host_permissions.h"
 #include "tr_serve_error_log.h"
 #include "tr_settings.h"
 #include "wol/tr_wol.h"
@@ -479,6 +480,8 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
     tr_settings_load_server(&server);
     pthread_mutex_init(&host->mu, NULL);
     tr_host_server_settings_set(host, &server);
+    tr_ai_load();
+    tr_devices_load();
     pthread_mutex_init(&host->direct_ctrl_mu, NULL);
     pthread_mutex_init(&host->vdisp_mu, NULL);
     pthread_mutex_init(&host->sleep_inhibit_mu, NULL);

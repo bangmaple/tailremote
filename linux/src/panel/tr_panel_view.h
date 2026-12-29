@@ -196,6 +196,7 @@ enum {
     TR_QR_SIZE         = 88,
     TR_HEADER_H        = 46,
     TR_FOOTER_H        = 42,
+    TR_AI_ROW_H        = 34,
     TR_PEERS_PAD_Y     = 4,
     TR_PEER_ROW_H      = 56,
     TR_PEER_ACTION_W   = TR_QR_SIZE,
@@ -229,6 +230,7 @@ typedef enum {
     TR_HIT_FOOTER_UPDATE,
     TR_HIT_LAUNCH_LOGIN,
     TR_HIT_SETTINGS,
+    TR_HIT_AI_STOP,
     TR_HIT_PEER_ACTION, /* peer_index >= 0 */
     TR_HIT_PEER_NAME,   /* peer_index >= 0 */
     TR_HIT_PEER_ROW,    /* peer_index >= 0 */
@@ -280,6 +282,8 @@ typedef struct {
     tr_rect_t launch_login_hit;
     tr_rect_t launch_login_box;
     tr_rect_t settings_hit;
+    tr_rect_t ai_row;  /* empty when the host has no AI control */
+    tr_rect_t ai_stop; /* empty while no AI session runs */
 
     tr_rect_t update_sheet_card;
     tr_rect_t update_sheet_now_btn;

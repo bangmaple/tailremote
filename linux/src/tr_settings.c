@@ -673,6 +673,30 @@ bool tr_settings_save_server(const tr_server_settings_t *s) {
     return ok;
 }
 
+void tr_settings_load_ai_mode(char *out, size_t cap) {
+    tr_jv_t *root = read_settings_doc();
+    snprintf(out, cap, "%s", tr_jv_str(tr_jv_get(root, "aiControl"), ""));
+    tr_json_free(root);
+}
+
+bool tr_settings_save_ai_mode(const char *mode) {
+    char path[PATH_MAX];
+    if (!tr_settings_path(path, sizeof(path))) return false;
+    int lock_fd = tr_settings_lock_acquire(path);
+    if (lock_fd < 0) return false;
+    tr_jv_t *root = read_settings_doc();
+    tr_jb_t jb;
+    tr_jb_init(&jb, 512);
+    tr_jb_obj_begin(&jb);
+    copy_other_root_keys(&jb, root, "aiControl", NULL);
+    tr_jb_kv_str(&jb, "aiControl", mode);
+    tr_jb_obj_end(&jb);
+    tr_json_free(root);
+    bool ok = write_jb_atomic_locked(path, &jb);
+    tr_settings_lock_release(lock_fd);
+    return ok;
+}
+
 bool tr_settings_is_valid_device_id(const char *s) {
     if (!s) return false;
     size_t len = strlen(s);

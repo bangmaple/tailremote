@@ -22,11 +22,13 @@ static void release_held_input(tr_host_t *host) {
     for (int i = 0; i < TR_MAX_SESSIONS; i++) {
         tr_session_t *session = host->sessions[i];
         if (!session) continue;
-        tr_input_t *in = session->input ? session->input : host->input;
+        tr_input_t *in = tr_session_input(session);
         tr_stylus_uinput_close(&session->stylus, in);
+        tr_gamepads_close(&session->pads);
         if (in) tr_input_release_all(in);
     }
     pthread_mutex_unlock(&host->mu);
+    tr_ai_release();
 }
 
 static void write_sessions(tr_jb_t *jb, tr_host_t *host) {
@@ -48,7 +50,7 @@ static void write_sessions(tr_jb_t *jb, tr_host_t *host) {
 }
 
 /* The viewer is told it was replaced, so it does not reconnect by itself. */
-static void kick_session(tr_host_t *host, const char *id) {
+void tr_host_kick_session(tr_host_t *host, const char *id, const char *why) {
     tr_session_t *found = NULL;
     pthread_mutex_lock(&host->mu);
     for (int i = 0; i < TR_MAX_SESSIONS; i++) {
@@ -63,7 +65,7 @@ static void kick_session(tr_host_t *host, const char *id) {
     if (!found) return;
     tr_host_sync_sleep_inhibit(host);
     if (found->rtc) tailrtc_send_datachannel(found->rtc, "session-replaced", 16);
-    fprintf(stderr, "session %.6s: disconnected from the settings page\n", found->id);
+    fprintf(stderr, "session %.6s: %s\n", found->id, why);
     usleep(200000); /* the send only queues */
     tr_host_teardown_session_resources(found);
     if (wake) tr_host_wake_reaper(host);
@@ -88,7 +90,7 @@ void tr_host_handle_settings(tr_host_t *host, tailhttp_conn_t *conn, const tailh
     if (strcmp(req->method, "POST") == 0) {
         tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
         const char *kick = tr_jv_str(tr_jv_get(body, "kick"), "");
-        if (*kick) kick_session(host, kick);
+        if (*kick) tr_host_kick_session(host, kick, "disconnected from the settings page");
         if (!tr_settings_apply_server(body, &s)) status = 400;
         else if (!tr_settings_save_server(&s)) status = 500;
         else {

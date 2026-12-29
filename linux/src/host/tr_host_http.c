@@ -1,4 +1,5 @@
 #include "tr_host_internal.h"
+#include "tr_host_permissions.h"
 #include "tr_settings.h"
 #include "transfer/tr_transfer_internal.h"
 #include "tr_tailscale_proxy_peer.h"
@@ -554,8 +555,24 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
         return;
     }
 
+    /* What this caller's device may not do, on top of the host's own switches. */
+    char caller[64];
+    tr_host_get_caller_ip(host, req, is_direct_req, caller, sizeof(caller));
+    unsigned device_off = tr_devices_off(tr_host_device_address(is_direct_req, caller));
+
+    if (strcmp(req->path, "/api/ai") == 0 || strncmp(req->path, "/api/ai/", 8) == 0) {
+        tr_host_handle_ai(host, conn, req, is_direct_req);
+        return;
+    }
+
+    if (strcmp(req->path, "/api/devices") == 0 &&
+        (strcmp(req->method, "GET") == 0 || strcmp(req->method, "POST") == 0)) {
+        tr_host_handle_devices(host, conn, req, is_direct_req);
+        return;
+    }
+
     if (strcmp(req->path, "/api/monitor") == 0) {
-        if (is_direct_req || tr_host_off(host, TR_OFF_INPUT)) {
+        if (is_direct_req || tr_host_off(host, TR_OFF_INPUT) || (device_off & TR_OFF_INPUT)) {
             tailhttp_send_error(conn, 403, "Tailnet access with keyboard and mouse required.", NULL, false);
             return;
         }
@@ -565,6 +582,12 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
 
     if ((strncmp(req->path, "/api/files/", 11) == 0 && tr_host_off(host, TR_OFF_FILES)) ||
         (strncmp(req->path, "/api/clipboard", 14) == 0 && tr_host_off(host, TR_OFF_CLIPBOARD))) {
+        tailhttp_send_error(conn, 403, "Turned off in the host's settings.", NULL, false);
+        return;
+    }
+    if (((strncmp(req->path, "/api/files/", 11) == 0 || strcmp(req->path, "/api/drop-target") == 0) &&
+         (device_off & TR_OFF_FILES)) ||
+        (strncmp(req->path, "/api/clipboard", 14) == 0 && (device_off & TR_OFF_CLIPBOARD))) {
         tailhttp_send_error(conn, 403, "Turned off in the host's settings.", NULL, false);
         return;
     }

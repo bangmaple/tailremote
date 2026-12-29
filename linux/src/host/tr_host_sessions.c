@@ -43,7 +43,7 @@ void tr_host_handle_control_state(tr_host_t *host, tailhttp_conn_t *conn,
     pthread_mutex_lock(&host->mu);
     for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
         tr_session_t *s = host->sessions[i];
-        if (s && strcmp(s->owner, caller) == 0) {
+        if (s && strcmp(s->owner, caller) == 0 && !(s->ai && strcmp(req->method, "POST"))) {
             if (strcmp(req->method, "POST") == 0) {
                 if (s->rtc) tailrtc_send_datachannel(s->rtc, "direction-switched", 18);
                 tr_host_detach_session_locked(host, s);
