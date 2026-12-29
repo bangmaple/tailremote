@@ -525,6 +525,15 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
         return;
     }
 
+    if (strcmp(req->path, "/api/agents") == 0 || strncmp(req->path, "/api/agents/", 12) == 0) {
+        if (is_direct_req) {
+            tailhttp_send_error(conn, 403, "Tailnet access required.", NULL, false);
+            return;
+        }
+        tr_host_handle_agents(host, conn, req);
+        return;
+    }
+
     if ((strncmp(req->path, "/api/files/", 11) == 0 && tr_host_off(host, TR_OFF_FILES)) ||
         (strncmp(req->path, "/api/clipboard", 14) == 0 && tr_host_off(host, TR_OFF_CLIPBOARD))) {
         tailhttp_send_error(conn, 403, "Turned off in the host's settings.", NULL, false);

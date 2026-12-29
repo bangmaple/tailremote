@@ -59,6 +59,7 @@ typedef struct {
     int max_fps;          /* 30, 60, 90, 120; 0 = no limit */
     int max_bitrate_mbps; /* 1..50; 0 = no limit */
     unsigned off;         /* TR_OFF_* */
+    bool agents;          /* viewers may read AI agent conversations */
 } tr_server_settings_t;
 
 /* Applies the known keys of `obj` to `out`. False, with `out` unchanged, when a value is not valid. */

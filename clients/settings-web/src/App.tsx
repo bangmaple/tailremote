@@ -14,6 +14,7 @@ type Settings = {
   camera: boolean
   clipboard: boolean
   files: boolean
+  agents: boolean
 }
 
 const switches = [
@@ -23,6 +24,7 @@ const switches = [
   ['files', 'Files', 'Send, browse and download files.'],
   ['microphone', 'Microphone', "Let a connected device's microphone be used on this computer."],
   ['camera', 'Camera', "Let a connected device's camera be used on this computer."],
+  ['agents', 'AI agents', 'Viewers can read the AI agent conversations on this computer.'],
 ] as const
 
 const limits = [

@@ -369,16 +369,49 @@ int main(void) {
         assert(g_speaker_switches == 1 && g_speakers_are_off);
         host->sessions[0] = slot;
 
+        /* AI agents: closed until turned on, never open to Direct Network, and only for our own clients. */
+        {
+            const struct { bool on, direct, header; const char *method, *path; int status; } cases[] = {
+                {false, false, true, "GET", "/api/agents", 403},
+                {true, false, true, "GET", "/api/agents", 200},
+                {true, false, true, "GET", "/api/agents/sessions", 200},
+                {true, false, false, "GET", "/api/agents/sessions", 403},
+                {true, true, true, "GET", "/api/agents/sessions", 403},
+                {true, false, true, "GET", "/api/agents/sessions/nope/messages", 400},
+                {true, false, true, "GET", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/messages?before=x", 400},
+                {true, false, true, "GET", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/messages", 404},
+                {true, false, true, "POST", "/api/agents/sessions", 404},
+            };
+            for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+                atomic_store(&host->server_agents, cases[i].on);
+                uint16_t port = cases[i].direct ? direct_port : main_port;
+                snprintf(req, sizeof(req),
+                         "%s %s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nOrigin: http://127.0.0.1:%u\r\n%s%s: %s\r\n"
+                         "Content-Length: 0\r\nConnection: close\r\n\r\n",
+                         cases[i].method, cases[i].path, (unsigned)port, (unsigned)port,
+                         cases[i].header ? "X-TailRemote: 1\r\n" : "", TR_LOCAL_KEY_HEADER, host->local_key);
+                if (cases[i].direct)
+                    snprintf(req, sizeof(req),
+                             "GET %s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nX-TailRemote: 1\r\nCookie: tr_auth=%s\r\n"
+                             "Connection: close\r\n\r\n", cases[i].path, (unsigned)port, host->direct_token);
+                assert(send_http(port, req).status == cases[i].status);
+            }
+            tr_server_settings_t agents = {.agents = true};
+            assert(tr_settings_save_server(&agents));
+            tr_settings_load_server(&saved);
+            assert(saved.agents && saved.off == 0);
+        }
+
         /* A damaged file turns everything off; a missing one is a fresh install. */
         char settings_path[4096];
         assert(tr_settings_path(settings_path, sizeof(settings_path)));
         FILE *damaged = fopen(settings_path, "w");
         assert(damaged && fputs("{\"server\":", damaged) >= 0 && fclose(damaged) == 0);
         tr_settings_load_server(&saved);
-        assert(saved.off == (1u << TR_SERVER_SWITCH_COUNT) - 1u);
+        assert(saved.off == (1u << TR_SERVER_SWITCH_COUNT) - 1u && !saved.agents);
         assert(unlink(settings_path) == 0);
         tr_settings_load_server(&saved);
-        assert(saved.off == 0);
+        assert(saved.off == 0 && !saved.agents);
         tr_host_server_settings_set(host, &(tr_server_settings_t){0});
     }
 

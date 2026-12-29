@@ -7,6 +7,7 @@ void tr_host_server_settings_set(tr_host_t *host, const tr_server_settings_t *s)
     atomic_store(&host->server_max_fps, s->max_fps);
     atomic_store(&host->server_max_mbps, s->max_bitrate_mbps);
     atomic_store(&host->server_off, s->off);
+    atomic_store(&host->server_agents, s->agents);
 }
 
 /* A viewer that sends nothing more would otherwise keep its keys and buttons held down. */
@@ -30,6 +31,7 @@ void tr_host_handle_settings(tr_host_t *host, tailhttp_conn_t *conn, const tailh
         .max_fps = atomic_load(&host->server_max_fps),
         .max_bitrate_mbps = atomic_load(&host->server_max_mbps),
         .off = atomic_load(&host->server_off),
+        .agents = atomic_load(&host->server_agents),
     };
     int status = 200;
     if (strcmp(req->method, "POST") == 0) {

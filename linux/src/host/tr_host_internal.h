@@ -187,6 +187,7 @@ struct tr_host {
     atomic_bool update_stop;
     /* Server settings; atomics, because every input event reads them. */
     atomic_uint server_off;
+    atomic_bool server_agents;
     atomic_int server_max_fps;
     atomic_int server_max_mbps;
 };
@@ -205,6 +206,9 @@ static inline void tr_host_cap_stream(tr_host_t *host, int *fps, uint32_t *bps) 
 /* tr_host_settings.c */
 void tr_host_server_settings_set(tr_host_t *host, const tr_server_settings_t *s);
 void tr_host_handle_settings(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
+
+/* tr_host_agents.c */
+void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
 
 /* tr_host.c */
 uint64_t tr_host_now_ms(void);

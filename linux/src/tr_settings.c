@@ -577,6 +577,11 @@ bool tr_settings_apply_server(const tr_jv_t *obj, tr_server_settings_t *out) {
         if (tr_jv_bool(v, true)) next.off &= ~(1u << i);
         else next.off |= 1u << i;
     }
+    v = tr_jv_get(obj, "agents");
+    if (v) {
+        if (!tr_jv_is_bool(v)) return false;
+        next.agents = tr_jv_bool(v, false);
+    }
     *out = next;
     return true;
 }
@@ -587,6 +592,7 @@ void tr_settings_write_server(tr_jb_t *jb, const tr_server_settings_t *s) {
     for (int i = 0; i < TR_SERVER_SWITCH_COUNT; ++i) {
         tr_jb_kv_bool(jb, tr_server_switch_names[i], (s->off & (1u << i)) == 0);
     }
+    tr_jb_kv_bool(jb, "agents", s->agents);
 }
 
 void tr_settings_load_server(tr_server_settings_t *out) {
