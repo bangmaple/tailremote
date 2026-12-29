@@ -32,8 +32,17 @@ struct Viewer: UIViewRepresentable {
         web.uiDelegate = context.coordinator
         web.isOpaque = false
         web.backgroundColor = .black
-        web.scrollView.isScrollEnabled = false
+        // iPad turns a trackpad's two-finger scroll into wheel events only while the view can scroll. Fingers stay with
+        // the page, and nothing moves or bounces.
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        web.scrollView.isScrollEnabled = pad
+        if pad {
+            web.scrollView.bounces = false
+            web.scrollView.panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+            web.scrollView.pinchGestureRecognizer?.isEnabled = false
+        }
         web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.allowsLinkPreview = false
         web.load(URLRequest(url: address))
         return web
     }
@@ -98,6 +107,8 @@ struct Viewer: UIViewRepresentable {
         // A real iPhone refused play() with NotAllowedError, even muted, despite the configuration above.
         // A call from the app counts as a tap and unlocks the player.
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // Without this a hardware keyboard and a gamepad reach the page only after the first tap.
+            webView.becomeFirstResponder()
             webView.evaluateJavaScript("document.getElementById('screen')?.play().catch(() => {}); null")
         }
 
