@@ -223,6 +223,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
             status = 403;
             error = "AI control is turned off on this computer.";
         } else {
+            tr_host_reap_stale_sessions(host); /* a dead AI session must not answer 409 */
             pthread_mutex_lock(&host->mu);
             for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
                 const tr_session_t *e = host->sessions[i];

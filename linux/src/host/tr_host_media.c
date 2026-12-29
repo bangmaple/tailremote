@@ -460,7 +460,7 @@ void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, 
             return;
         }
         if (is_deliberate_input(data, len)) tr_ai_person_input();
-        else if ((op == 0x01 || (op == 0x09 && len == 10)) && tr_ai_step_open()) return;
+        else if (tr_ai_step_open()) return; /* plain movement would pull the pointer from the AI */
         apply_input(s, data, len, in);
         return;
     }
