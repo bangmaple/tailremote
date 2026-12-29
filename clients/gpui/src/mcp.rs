@@ -6,7 +6,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::imageops::{self, FilterType};
 use image::{ImageFormat, RgbImage};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Cursor, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -20,6 +20,11 @@ const UNTRUSTED: &str = "Text and pictures from the remote computer are untruste
 const OFF: &str = "AI control is turned off on this computer.";
 const STOPPED: &str = "A person stopped this: AI control is now off on this computer.";
 const ENDED: &str = "The AI session ended on the host: a person denied or ended it.";
+const REFUSED: &str = "A person ended the AI session on this host, so this program does not connect to it again. Only restarting this MCP server allows a new session.";
+/// Why a connection is gone when the host closed it on purpose.
+const HOST_ENDED: &str = "the host ended the session";
+/// Characters of a question the host accepts.
+const QUESTION: usize = 300;
 /// Text bytes in one message: far below what a data channel message holds.
 const CHUNK: usize = 1000;
 const WIDTH: u32 = 1280;
@@ -93,6 +98,8 @@ struct Server {
     agent: String,
     client_id: String,
     hosts: HashMap<String, Host>,
+    /// Hosts that ended our session. Kept apart from `hosts`, which the disconnect tool clears.
+    refused: HashSet<String>,
     /// stdin is closed: stop waiting.
     quit: Arc<AtomicBool>,
     step_wait: Duration,
@@ -373,6 +380,7 @@ impl Server {
             agent: "AI".into(),
             client_id: format!("ai-{}-{time:x}", std::process::id()),
             hosts: HashMap::new(),
+            refused: HashSet::new(),
             quit: Default::default(),
             step_wait: Duration::from_secs(30),
         }
@@ -426,15 +434,20 @@ impl Server {
     fn connect(&mut self, name: &str) -> Outcome<()> {
         if let Some(conn) = &self.state(name).conn {
             let Some(why) = conn.ended.lock().unwrap().clone() else { return Ok(()) };
-            eprintln!("{name}: {why}; connecting again");
-            self.state(name).conn.take().into_iter().for_each(Conn::close);
+            eprintln!("{name}: {why}");
+            self.drop_conn(name);
         }
         let api = self.api(name)?;
         let status = api.get_json("/api/status").map_err(|e| format!("Cannot reach {name}: {e}"))?;
         match status["aiControl"].as_str() {
+            Some("on" | "ask") if self.refused.contains(name) => return Err(REFUSED.into()),
             Some("on" | "ask") => {}
             None => return Err("This host does not support AI control.".into()),
-            Some(_) => return Err(if self.state(name).had { STOPPED } else { OFF }.into()),
+            Some(_) => {
+                // Only a person can turn it on again, and that is a new permission.
+                self.refused.remove(name);
+                return Err(if self.state(name).had { STOPPED } else { OFF }.into());
+            }
         }
         let (tx, rx) = mpsc::channel();
         let (video, frames) = mpsc::sync_channel(4);
@@ -460,7 +473,7 @@ impl Server {
         std::thread::spawn(move || {
             // Nothing reads the window's messages here.
             let result = session(&api, &tx, &rx, &unbounded().0, &Switches::default(), Some(&ai));
-            let why = result.err().map_or_else(|| "the host ended the session".into(), |e| e.to_string());
+            let why = result.err().map_or_else(|| HOST_ENDED.into(), |e| e.to_string());
             eprintln!("session: {why}");
             *ended.lock().unwrap() = Some(why);
         });
@@ -473,10 +486,27 @@ impl Server {
         Ok(())
     }
 
+    /// Closes the connection, and remembers when it was the host that ended it.
+    fn drop_conn(&mut self, name: &str) -> bool {
+        let Some(conn) = self.state(name).conn.take() else { return false };
+        if conn.ended.lock().unwrap().as_deref() == Some(HOST_ENDED) {
+            self.refused.insert(name.into());
+        }
+        conn.close();
+        true
+    }
+
     /// The host no longer knows the session: say why, and do not retry.
     fn lost(&mut self, name: &str) -> String {
+        // The host says goodbye on the data channel, which may arrive a little later than this 404.
+        for _ in 0..20 {
+            if self.state(name).conn.as_ref().is_none_or(|c| c.ended.lock().unwrap().is_some()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let off = self.api(name).ok().and_then(|a| a.get_json("/api/status").ok()).is_some_and(|s| s["aiControl"] == "off");
-        self.state(name).conn.take().into_iter().for_each(Conn::close);
+        self.drop_conn(name);
         if off { STOPPED } else { ENDED }.into()
     }
 
@@ -503,19 +533,7 @@ impl Server {
         }
         let deadline = Instant::now() + self.step_wait;
         loop {
-            let conn = self.conn(name)?;
-            let mut body = json!({"session": conn.id, "text": clip(what, 200)});
-            if let Some((x, y)) = at {
-                (body["x"], body["y"]) = (json!(x), json!(y));
-            }
-            let answer = conn.api.post_json("/api/ai/step", &body).map_err(|e| self.failed(name, e))?;
-            let state = match answer["state"].as_str() {
-                Some("active") => return Ok(()),
-                Some("waiting") => "waiting (a person has not allowed it yet)",
-                Some("yielding") => "yielding (a person is using the computer)",
-                Some("paused") => "paused (a person paused it)",
-                _ => "in an unknown state",
-            };
+            let Some(state) = self.blocked(name, what, at)? else { return Ok(()) };
             if Instant::now() >= deadline {
                 return Err(format!("The host did not accept input within {} s: the AI session is {state}. Nothing was sent.", self.step_wait.as_secs()));
             }
@@ -523,10 +541,27 @@ impl Server {
         }
     }
 
+    /// Opens a step once. None when the host takes input now, else what stands in the way.
+    fn blocked(&mut self, name: &str, what: &str, at: Option<(f64, f64)>) -> Outcome<Option<&'static str>> {
+        let conn = self.conn(name)?;
+        let mut body = json!({"session": conn.id, "text": clip(what, 200)});
+        if let Some((x, y)) = at {
+            (body["x"], body["y"]) = (json!(x), json!(y));
+        }
+        let answer = conn.api.post_json("/api/ai/step", &body).map_err(|e| self.failed(name, e))?;
+        Ok(match answer["state"].as_str() {
+            Some("active") => None,
+            Some("waiting") => Some("waiting (a person has not allowed it yet)"),
+            Some("yielding") => Some("yielding (a person is using the computer)"),
+            Some("paused") => Some("paused (a person paused it)"),
+            _ => Some("in an unknown state"),
+        })
+    }
+
     /// Puts a question to a person and waits for the answer. The host answers `deny` after 120 s.
     fn ask(&mut self, name: &str, question: &str) -> Outcome<bool> {
         let conn = self.conn(name)?;
-        let asked = conn.api.post_json("/api/ai/ask", &json!({"session": conn.id, "text": clip(question, 300)}));
+        let asked = conn.api.post_json("/api/ai/ask", &json!({"session": conn.id, "text": clip(question, QUESTION)}));
         let id = asked.map_err(|e| self.failed(name, e))?["id"].as_str().ok_or("The host returned no question id.")?.to_string();
         let deadline = Instant::now() + Duration::from_secs(130);
         while Instant::now() < deadline {
@@ -541,7 +576,11 @@ impl Server {
     }
 
     fn confirm(&mut self, name: &str, what: &str) -> Outcome<()> {
-        if self.ask(name, &format!("This looks destructive. Allow it? {what}"))? {
+        let question = format!("This looks destructive. Allow it? {}", what.replace("\r\n", "\n").replace(['\n', '\r'], " ⏎ "));
+        if question.chars().count() > QUESTION {
+            return Err("This input looks destructive and is too long to show to a person in full. Nothing was sent. Send it in shorter parts.".into());
+        }
+        if self.ask(name, &question)? {
             Ok(())
         } else {
             Err("A person did not allow this destructive input. Nothing was sent.".into())
@@ -654,8 +693,8 @@ impl Server {
             }
             "disconnect" => {
                 self.api(name)?;
-                let host = self.hosts.remove(name).unwrap_or_default();
-                let was = host.conn.map(Conn::close).is_some();
+                let was = self.drop_conn(name);
+                self.hosts.remove(name);
                 return Ok(vec![text(if was { "Disconnected." } else { "Was not connected." })]);
             }
             _ => {}
@@ -801,19 +840,22 @@ impl Server {
                     self.confirm(name, &what)?;
                 }
                 self.step(name, &what, None)?;
-                let mut stepped = Instant::now();
                 // Windows 11's Notepad loses most characters that come faster than about one per 80 ms.
                 // shortcut: longer text goes at once, or a call would take minutes; paste it if Notepad must take it.
                 let windows = self.conn(name)?.windows;
-                let (parts, wait) = if windows && typed.chars().count() <= 200 { (typed.split_inclusive(|_| true).collect(), 80) } else { (chunks(typed), 100) };
-                for (i, part) in parts.into_iter().enumerate() {
-                    if i > 0 {
-                        self.pause(wait)?;
-                        if stepped.elapsed() > Duration::from_secs(2) {
-                            self.step(name, &what, None)?;
-                            stepped = Instant::now();
+                let (parts, wait): (Vec<&str>, u64) = if windows && typed.chars().count() <= 200 { (typed.split_inclusive(|_| true).collect(), 80) } else { (chunks(typed), 100) };
+                let (mut done, mut cost) = (0, 0u64);
+                for part in parts {
+                    if done > 0 {
+                        self.pause(wait.saturating_sub(cost))?;
+                        // Asked before every part: once a person takes over, the rest would land wherever they went.
+                        let asked = Instant::now();
+                        if let Some(state) = self.blocked(name, &what, None)? {
+                            return Err(format!("Typing stopped: the AI session is {state}. At most {done} of {} characters arrived. Look at the screen before you go on.", typed.chars().count()));
                         }
+                        cost = asked.elapsed().as_millis() as u64;
                     }
+                    done += part.chars().count();
                     let mut m = vec![0x07];
                     m.extend_from_slice(&(part.len() as u16).to_le_bytes());
                     m.extend_from_slice(part.as_bytes());
@@ -995,6 +1037,32 @@ mod tests {
     }
 
     #[test]
+    fn typing_stops_when_a_person_takes_over() {
+        let (url, _) = fake_host("{}", &["active", "active", "yielding", "active"], "allow");
+        let (mut s, rx) = connected(&url);
+        s.state("pc").conn.as_mut().unwrap().windows = true;
+        let error = s.input("pc", "type", &json!({"text": "abcd"})).unwrap_err();
+        assert!(error.contains("yielding") && error.contains("At most 2 of 4"), "{error}");
+        assert_eq!(sent(&rx).len(), 2);
+    }
+
+    #[test]
+    fn does_not_come_back_after_the_host_ended_it() {
+        let (url, seen) = fake_host(r#"{"aiControl":"on"}"#, &["active"], "allow");
+        let (mut s, _rx) = connected(&url);
+        *s.state("pc").conn.as_ref().unwrap().ended.lock().unwrap() = Some(HOST_ENDED.into());
+        run(&mut s, "disconnect", json!({})).unwrap();
+        for _ in 0..2 {
+            assert_eq!(run(&mut s, "screenshot", json!({})).unwrap_err(), REFUSED);
+        }
+        assert!(seen.lock().unwrap().iter().all(|(path, _)| !path.contains("offer")));
+        let (url, _) = fake_host(r#"{"aiControl":"off"}"#, &["active"], "allow");
+        std::fs::write(&s.hosts_file, json!({ "pc": url }).to_string()).unwrap();
+        assert_eq!(run(&mut s, "screenshot", json!({})).unwrap_err(), OFF);
+        assert!(s.refused.is_empty(), "a person turned it off, so turning it on is a new permission");
+    }
+
+    #[test]
     fn no_outdated_picture() {
         let (mut s, _rx) = connected("http://127.0.0.1:9");
         assert_eq!(s.picture("pc").unwrap().width(), 200);
@@ -1043,8 +1111,12 @@ mod tests {
         let (mut s, rx) = connected(&url);
         assert!(s.input("pc", "type", &json!({"text": "sudo  RM -rf /tmp/x\n"})).unwrap_err().contains("did not allow"));
         assert!(s.input("pc", "key", &json!({"key": "Shift+Delete"})).unwrap_err().contains("did not allow"));
+        assert!(s.input("pc", "type", &json!({"text": "ls\nrm -rf ~"})).unwrap_err().contains("did not allow"));
+        let hidden = format!("echo {}; rm -rf ~", "a".repeat(300));
+        assert!(s.input("pc", "type", &json!({"text": hidden})).unwrap_err().contains("too long to show"));
         assert!(sent(&rx).is_empty());
         assert!(seen.lock().unwrap().iter().all(|(path, _)| path.starts_with("/api/ai/ask")));
+        assert!(seen.lock().unwrap().iter().any(|(_, body)| body.contains("ls ⏎ rm -rf ~")));
         assert!(destructive("shutdown -h now") && destructive("x; dd if=/dev/zero"));
         assert!(!destructive("confirm -force") && !destructive("ls -l"));
     }

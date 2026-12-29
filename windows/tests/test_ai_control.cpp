@@ -78,6 +78,17 @@ static void testStates() {
     CHECK(*ai.step("s", "six", {}, {}) == "paused");
     CHECK(ai.pause(false) && !ai.allowsInput("s"));
 
+    // Connecting again does not shake off a pause; a change of mode does.
+    ai.setMode("on");
+    ai.pause(true);
+    ai.end();
+    ai.start("s", "Claude", "a");
+    CHECK(*ai.step("s", "again", {}, {}) == "paused");
+    ai.setMode("on");
+    CHECK(*ai.step("s", "again", {}, {}) == "paused");
+    ai.setMode("ask");
+    CHECK(*ai.step("s", "again", {}, {}) == "active");
+
     ai.stop();
     CHECK(ai.mode() == "off" && ai.sessionId().empty() && !ai.pause(true));
     CHECK(has(view(ai), "\"session\":null"));
@@ -125,7 +136,7 @@ static void testLog() {
     CHECK(has(out, "\"event\":\"start\"") && has(out, "\"text\":\"open the menu\""));
     CHECK(!has(view(ai), "\"log\""));
     const std::string long_text(200, 'x');
-    for (int i = 0; i < 6000; ++i) ai.step("s", long_text, {}, {});
+    for (int i = 0; i < 6000; ++i) ai.step("s", long_text.substr(0, 190) + std::to_string(i), {}, {});
     WIN32_FILE_ATTRIBUTE_DATA info{};
     CHECK(GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info) && info.nFileSizeLow <= 1024 * 1024);
     CHECK(GetFileAttributesW(old.c_str()) != INVALID_FILE_ATTRIBUTES);

@@ -26,6 +26,13 @@ AiControl::AiControl(Clock clock) : clock_(clock ? std::move(clock) : Clock([] {
 
 bool AiControl::validMode(std::string_view mode) { return mode == "off" || mode == "ask" || mode == "on"; }
 
+// Controls, line separators and the marks that reorder or hide text.
+static bool isHidden(wchar_t c) {
+    return c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0xAD || c == 0x061C || c == 0x180E ||
+           (c >= 0x200B && c <= 0x200F && c != 0x200D) || (c >= 0x2028 && c <= 0x202E) ||
+           (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF || (c >= 0xFFF9 && c <= 0xFFFB);
+}
+
 bool AiControl::cleanText(std::string_view in, size_t max, bool strip, std::string& out) {
     out.clear();
     if (in.empty() || in.size() > max * 4 + 1024) return false;
@@ -36,7 +43,7 @@ bool AiControl::cleanText(std::string_view in, size_t max, bool strip, std::stri
     std::wstring kept;
     size_t points = 0;
     for (wchar_t c : wide) {
-        if (c < 0x20 || (c >= 0x7f && c <= 0x9f)) {
+        if (isHidden(c)) {
             if (!strip) return false;
             continue;
         }
@@ -77,6 +84,7 @@ std::string AiControl::mode() const {
 bool AiControl::setMode(std::string_view mode) {
     if (!validMode(mode)) return false;
     std::lock_guard lock(mutex_);
+    if (mode_ != mode) paused_ = false;
     mode_ = mode;
     if (mode_ == "off") endLocked();
     return true;
@@ -117,6 +125,7 @@ void AiControl::stop() {
     if (run_) logLocked("stop");
     endLocked();
     mode_ = "off";
+    paused_ = false;
 }
 
 bool AiControl::allow(const std::string& id, bool yes) {
@@ -130,7 +139,10 @@ bool AiControl::allow(const std::string& id, bool yes) {
     }
     if (run_->id != id) return false;
     if (yes) {
-        if (!run_->allowed) logLocked("allow");
+        if (!run_->allowed) {
+            logLocked("allow");
+            paused_ = false;
+        }
         run_->allowed = true;
         return true;
     }
@@ -143,15 +155,15 @@ bool AiControl::allow(const std::string& id, bool yes) {
 bool AiControl::pause(bool paused) {
     std::lock_guard lock(mutex_);
     if (!run_) return false;
-    if (run_->paused != paused) logLocked(paused ? "pause" : "resume");
-    run_->paused = paused;
+    if (paused_ != paused) logLocked(paused ? "pause" : "resume");
+    paused_ = paused;
     if (paused) run_->stepUntil = 0;
     return true;
 }
 
 const char* AiControl::stateLocked() const {
     if (!run_->allowed) return "waiting";
-    if (run_->paused) return "paused";
+    if (paused_) return "paused";
     if (clock_() < run_->yieldUntil) return "yielding";
     return "active";
 }
@@ -185,12 +197,14 @@ std::optional<std::string> AiControl::step(const std::string& id, const std::str
     if (!run_ || run_->id != id) return std::nullopt;
     std::string state = stateLocked();
     if (state != "active") return state;
+    // Long typing renews its step often: one line in the log is enough.
+    const bool renewed = !x && !y && clock_() < run_->stepUntil && run_->text == text;
     run_->text = text;
     run_->x = x;
     run_->y = y;
     run_->stepAt = clock_();
     run_->stepUntil = run_->stepAt + kStepMs;
-    logLocked("step", text);
+    if (!renewed) logLocked("step", text);
     return state;
 }
 

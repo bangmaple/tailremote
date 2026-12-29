@@ -87,7 +87,7 @@ void tr_host_handle_drop_target(tr_host_t *host, tailhttp_conn_t *conn, const ta
     free(json);
 }
 
-void tr_host_handle_clipboard(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
+void tr_host_handle_clipboard(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req, unsigned off) {
     if (strcmp(req->method, "GET") == 0) {
         char *text = tr_transfer_clipboard_get_text(host->transfer);
         tr_jb_t jb;
@@ -133,6 +133,11 @@ void tr_host_handle_clipboard(tr_host_t *host, tailhttp_conn_t *conn, const tail
         return;
     }
     if (tr_jv_is_arr(jfiles)) {
+        if (off & TR_OFF_FILES) {
+            tr_json_free(body);
+            tailhttp_send_error(conn, 403, "Turned off in the host's settings.", NULL, false);
+            return;
+        }
         size_t n = tr_jv_len(jfiles);
         const char **paths = (const char **)calloc(n ? n : 1, sizeof(const char *));
         size_t valid = 0;
@@ -140,7 +145,7 @@ void tr_host_handle_clipboard(tr_host_t *host, tailhttp_conn_t *conn, const tail
             const char *s = tr_jv_str(tr_jv_at(jfiles, i), NULL);
             if (s && s[0]) paths[valid++] = s;
         }
-        bool want_paste = !tr_host_off(host, TR_OFF_INPUT) && tr_jv_bool(tr_jv_get(body, "paste"), false) &&
+        bool want_paste = !(off & TR_OFF_INPUT) && tr_jv_bool(tr_jv_get(body, "paste"), false) &&
                           tr_jv_is_num(tr_jv_get(body, "x")) &&
                           tr_jv_is_num(tr_jv_get(body, "y"));
         char err[256] = {0};

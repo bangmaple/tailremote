@@ -22,7 +22,7 @@ void Devices::see(const std::string& address, const std::string& name, int64_t n
     std::lock_guard lock(mutex_);
     auto it = std::find_if(devices_.begin(), devices_.end(), [&](const Device& d) { return d.address == address; });
     if (it == devices_.end()) {
-        devices_.push_back({address, name, now, {}});
+        devices_.push_back({address, name, now, unknownOff_});
         trimLocked();
         return;
     }
@@ -43,15 +43,18 @@ bool Devices::setOff(const std::string& address, const std::vector<std::string>&
 }
 
 bool Devices::blocked(const std::string& address, std::string_view permission) const {
+    if (address.empty()) return false; // this computer
     std::lock_guard lock(mutex_);
     for (const auto& d : devices_)
         if (d.address == address) return std::find(d.off.begin(), d.off.end(), permission) != d.off.end();
-    return false;
+    return std::find(unknownOff_.begin(), unknownOff_.end(), permission) != unknownOff_.end();
 }
 
-void Devices::load(JsonVal array) {
+void Devices::load(JsonVal array, bool damaged) {
     std::lock_guard lock(mutex_);
     devices_.clear();
+    unknownOff_.clear();
+    if (damaged) unknownOff_ = {"sound", "input", "microphone", "camera", "clipboard", "files"};
     array.forEachArray([&](JsonVal item) {
         Device d{item.str("address"), item.str("name"), item.i64("seen"), {}};
         item["off"].forEachArray([&](JsonVal p) {

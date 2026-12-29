@@ -48,6 +48,14 @@ int main() {
     CHECK(static_cast<bool>(doc));
     loaded.load(doc.root()["devices"]);
     CHECK(dump(loaded) == all);
+
+    Devices damaged;
+    auto empty = JsonDoc::parse("{}");
+    damaged.load(empty.root()["devices"], true);
+    CHECK(damaged.blocked("100.64.0.7", "input") && !damaged.blocked("", "input"));
+    damaged.see("100.64.0.7", "phone", 1);
+    CHECK(damaged.blocked("100.64.0.7", "sound") && damaged.setOff("100.64.0.7", {}));
+    CHECK(!damaged.blocked("100.64.0.7", "sound"));
     std::puts("devices ok");
     return 0;
 }

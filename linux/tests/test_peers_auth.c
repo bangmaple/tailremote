@@ -106,8 +106,10 @@ void tr_host_handle_drop_target(tr_host_t *h, tailhttp_conn_t *c, const tailhttp
     (void)h; (void)r;
     tailhttp_send_error(c, 404, "stub", NULL, false);
 }
-void tr_host_handle_clipboard(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_t *r) {
+static unsigned g_clipboard_off;
+void tr_host_handle_clipboard(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_t *r, unsigned off) {
     (void)h; (void)r;
+    g_clipboard_off = off;
     tailhttp_send_error(c, 404, "stub", NULL, false);
 }
 void tr_host_handle_upload(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_t *r) {
@@ -239,7 +241,7 @@ static void test_ai_and_devices_routes(tr_host_t *host, uint16_t main_port, uint
     static tr_session_t viewer;
     viewer.input = (tr_input_t *)&viewer;
     viewer.host = host;
-    snprintf(viewer.owner, sizeof(viewer.owner), "127.0.0.1");
+    snprintf(viewer.device, sizeof(viewer.device), "127.0.0.1");
     tr_session_t *slot = host->sessions[0];
     host->sessions[0] = &viewer;
     g_input_releases = 0;
@@ -248,6 +250,21 @@ static void test_ai_and_devices_routes(tr_host_t *host, uint16_t main_port, uint
     assert(g_input_releases == 1 && atomic_load(&viewer.device_off) == (TR_OFF_INPUT | TR_OFF_FILES));
     host->sessions[0] = slot;
     assert(LOCAL("GET", "/api/files/list?path=", NULL) == 403);
+    assert(LOCAL("POST", "/api/clipboard", "{}") == 404 && g_clipboard_off == (TR_OFF_INPUT | TR_OFF_FILES));
+    /* A peer is one device, whichever of its addresses it calls from. */
+    char device[64];
+    tr_ts_peer_t *peer = &host->ts.peers[253];
+    snprintf(peer->ipv4, sizeof(peer->ipv4), "100.64.0.7");
+    snprintf(peer->ipv6, sizeof(peer->ipv6), "fd7a:115c:a1e0::7");
+    tr_host_device_address(host, false, "fd7a:115c:a1e0::7", device, sizeof(device));
+    assert(!strcmp(device, "100.64.0.7"));
+    tr_host_device_address(host, false, "100.64.0.7", device, sizeof(device));
+    assert(!strcmp(device, "100.64.0.7"));
+    tr_host_device_address(host, false, "100.64.0.8", device, sizeof(device));
+    assert(!strcmp(device, "100.64.0.8"));
+    tr_host_device_address(host, true, "100.64.0.7", device, sizeof(device));
+    assert(!strcmp(device, "direct"));
+    peer->ipv4[0] = peer->ipv6[0] = '\0';
     assert(LOCAL("GET", "/api/status", NULL) == 200 && strstr(body, "\"gamepad\":false"));
     tr_devices_load(); /* saved */
     assert(tr_devices_off("127.0.0.1") == (TR_OFF_INPUT | TR_OFF_FILES));

@@ -31,7 +31,8 @@ static atomic_uint_fast64_t clock_skew;
 
 static struct {
     tr_ai_mode_t mode;
-    bool session, allowed, paused, held;
+    bool session, allowed, held;
+    bool paused; /* outlives the session, or an AI could shake off a pause by connecting again */
     char id[40], name[TR_AI_NAME_CAP], address[64];
     tr_input_t *input;
     uint64_t started_ms, person_ms, step_ms, step_until_ms;
@@ -101,8 +102,10 @@ static size_t utf8_next(const unsigned char *p, uint32_t *cp) {
 
 /* Controls, line separators and the marks that reorder or hide text. */
 static bool is_control(uint32_t cp) {
-    return cp < 0x20 || (cp >= 0x7F && cp <= 0x9F) || (cp >= 0x200B && cp <= 0x200F && cp != 0x200D) ||
-           (cp >= 0x2028 && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069) || cp == 0xFEFF;
+    return cp < 0x20 || (cp >= 0x7F && cp <= 0x9F) || cp == 0xAD || cp == 0x061C || cp == 0x180E ||
+           (cp >= 0x200B && cp <= 0x200F && cp != 0x200D) || (cp >= 0x2028 && cp <= 0x202E) ||
+           (cp >= 0x2060 && cp <= 0x206F) || cp == 0xFEFF || (cp >= 0xFFF9 && cp <= 0xFFFB) ||
+           (cp >= 0xE0000 && cp <= 0xE007F);
 }
 
 bool tr_ai_text(const char *in, size_t max_chars, bool printable, char *out, size_t cap) {
@@ -241,7 +244,7 @@ static bool start_step_thread_locked(void) {
 }
 
 static void clear_session_locked(void) {
-    ai.session = ai.allowed = ai.paused = ai.held = false;
+    ai.session = ai.allowed = ai.held = false;
     ai.input = NULL;
     ai.person_ms = ai.step_ms = ai.step_until_ms = 0;
     ai.text[0] = ai.ask_id[0] = '\0';
@@ -339,6 +342,8 @@ tr_ai_state_t tr_ai_step(const char *text, const double *x, const double *y) {
     pthread_mutex_lock(&mu);
     tr_ai_state_t state = state_locked();
     if (state == TR_AI_ACTIVE && start_step_thread_locked()) {
+        /* Long typing renews its step often: one line in the log is enough. */
+        bool renewed = !x && !y && now_ms() < ai.step_until_ms && !strcmp(ai.text, text);
         ai.step_ms = now_ms();
         ai.step_until_ms = ai.step_ms + TR_AI_STEP_MS;
         snprintf(ai.text, sizeof(ai.text), "%s", text);
@@ -346,7 +351,7 @@ tr_ai_state_t tr_ai_step(const char *text, const double *x, const double *y) {
         ai.has_y = y != NULL;
         ai.x = x ? *x : 0;
         ai.y = y ? *y : 0;
-        log_locked("step", text);
+        if (!renewed) log_locked("step", text);
         pthread_cond_signal(&step_cv);
     }
     pthread_mutex_unlock(&mu);
@@ -394,6 +399,7 @@ int tr_ai_decide(const char *id, bool allow) {
     expire_ask_locked();
     if (ai.session && !ai.allowed && !strcmp(ai.id, id)) {
         ai.allowed = allow;
+        if (allow) ai.paused = false;
         log_locked(allow ? "allow" : "deny", "");
         result = allow ? 1 : 2;
     } else if (ai.ask_id[0] && ai.ask_answer == ASK_PENDING && !strcmp(ai.ask_id, id)) {
@@ -421,12 +427,16 @@ bool tr_ai_pause(bool paused) {
 bool tr_ai_set_mode(tr_ai_mode_t mode) {
     /* Off takes effect even when it cannot be saved. */
     pthread_mutex_lock(&mu);
-    if (mode == TR_AI_OFF) ai.mode = mode;
+    if (mode == TR_AI_OFF) {
+        ai.mode = mode;
+        ai.paused = false;
+    }
     pthread_mutex_unlock(&mu);
     if (mode == TR_AI_OFF) tr_ai_release();
     bool saved = tr_settings_save_ai_mode(tr_ai_mode_name(mode));
     if (saved) {
         pthread_mutex_lock(&mu);
+        if (ai.mode != mode) ai.paused = false;
         ai.mode = mode;
         pthread_mutex_unlock(&mu);
     }

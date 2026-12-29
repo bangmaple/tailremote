@@ -106,7 +106,9 @@ void expireAuthFailures(HostState& state);
 void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state);
 void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state);
 bool nativeClient(const Req& r, Res& res);
-std::string deviceKey(bool direct, const std::string& owner);
+// One key per device: a tailnet peer's first address, whichever one it calls from.
+std::string deviceKey(HostState& state, bool direct, const std::string& owner);
+std::string deviceKeyLocked(const HostState& state, bool direct, const std::string& owner); // with state.mutex held
 void seeDevice(HostState& state, const std::string& key);
 void registerDeviceRoutes(http::Server& srv, bool isDirect, HostState& state);
 void registerAiRoutes(http::Server& srv, bool isDirect, HostState& state);
@@ -115,6 +117,6 @@ void syncSessions(HostState& state);
 // Removes the AI sessions from the map; the caller releases them outside state.mutex.
 std::vector<std::shared_ptr<Session>> takeAiSessionsLocked(HostState& state);
 void installInputFilter(HostState& state, Session& session, const std::string& id, bool ai);
-void saveAiMode(HostState& state);
+bool saveAiMode(HostState& state);
 void registerPeersRoute(http::Server& server, HostState& state, std::function<void()> onLocalRequest = {});
 } // namespace tv::host_detail

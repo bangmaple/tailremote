@@ -92,7 +92,7 @@ void syncSessions(HostState& state) {
     {
         std::lock_guard lock(state.mutex);
         current = state.ai.sessionId();
-        for (const auto& [id, active] : state.sessions) rows.push_back({id, deviceKey(active.direct, active.owner), active.ai, active.session});
+        for (const auto& [id, active] : state.sessions) rows.push_back({id, deviceKeyLocked(state, active.direct, active.owner), active.ai, active.session});
     }
     bool found = false;
     for (const auto& row : rows) {
@@ -114,10 +114,10 @@ void syncSessions(HostState& state) {
     if (!current.empty() && !found) state.ai.end();
 }
 
-void saveAiMode(HostState& state) {
-    if (state.test) return;
+bool saveAiMode(HostState& state) {
+    if (state.test) return true;
     const std::string mode = state.ai.mode();
-    settings::update([&](MutJsonVal root) { root.set("aiControl", mode); });
+    return settings::update([&](MutJsonVal root) { root.set("aiControl", mode); });
 }
 
 void registerAiRoutes(http::Server& srv, bool isDirect, HostState& state) {
@@ -136,9 +136,12 @@ void registerAiRoutes(http::Server& srv, bool isDirect, HostState& state) {
             const auto mode = body.str("mode");
             if (!AiControl::validMode(mode)) return replyError(res, "Unknown mode", 400);
             if (isDirect && mode != "off") return replyError(res, "Tailnet access required.", 403);
+            const auto before = state.ai.mode();
             state.ai.setMode(mode);
-            saveAiMode(state);
-            if (mode == "off") endAiSessions(state);
+            const bool saved = saveAiMode(state);
+            if (!saved && mode != "off") state.ai.setMode(before); // off takes effect even when it cannot be saved
+            if (state.ai.mode() == "off") endAiSessions(state);
+            if (!saved) return replyError(res, "Could not save the settings.", 500);
         } else {
             const auto action = body.str("do");
             if (action == "allow" || action == "deny") {
@@ -148,8 +151,9 @@ void registerAiRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 if (!state.ai.pause(action == "pause")) return replyError(res, "Not found", 404);
             } else if (action == "stop") {
                 state.ai.stop();
-                saveAiMode(state);
+                const bool saved = saveAiMode(state);
                 endAiSessions(state);
+                if (!saved) return replyError(res, "Could not save the settings.", 500);
             } else {
                 return replyError(res, "Unknown action", 400);
             }

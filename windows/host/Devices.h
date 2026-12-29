@@ -18,7 +18,8 @@ public:
     bool setOff(const std::string& address, const std::vector<std::string>& off); // false if unknown
     bool blocked(const std::string& address, std::string_view permission) const;
 
-    void load(JsonVal array);
+    // damaged: the settings could not be read, so devices without a row may only watch.
+    void load(JsonVal array, bool damaged = false);
     void write(MutJsonVal array) const; // newest first
 
 private:
@@ -31,5 +32,6 @@ private:
 
     mutable std::mutex mutex_;
     std::vector<Device> devices_;
+    std::vector<std::string> unknownOff_;
 };
 } // namespace tv

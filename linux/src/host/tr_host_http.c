@@ -39,6 +39,20 @@ void tr_host_get_caller_ip(const tr_host_t *host, const tailhttp_req_t *req, boo
     snprintf(out, cap, "%s", req->peer_ip);
 }
 
+void tr_host_device_address(tr_host_t *host, bool direct, const char *caller, char *out, size_t cap) {
+    snprintf(out, cap, "%s", direct ? "direct" : caller);
+    if (direct || !caller[0]) return;
+    pthread_mutex_lock(&host->mu);
+    if (!strcmp(host->ts.ipv6, caller) && host->ts.ipv4[0]) snprintf(out, cap, "%s", host->ts.ipv4);
+    for (size_t i = 0; i < host->ts.peer_count; ++i) {
+        const tr_ts_peer_t *p = &host->ts.peers[i];
+        if (strcmp(p->ipv6, caller) || !p->ipv4[0]) continue;
+        snprintf(out, cap, "%s", p->ipv4);
+        break;
+    }
+    pthread_mutex_unlock(&host->mu);
+}
+
 bool tr_host_is_local_request(const tr_host_t *host, const tailhttp_req_t *req, bool is_direct_req) {
     if (!host || !req || is_direct_req || host->cfg.direct_mode) return false;
     if (!is_loopback_ip(req->peer_ip)) return false;
@@ -556,9 +570,10 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
     }
 
     /* What this caller's device may not do, on top of the host's own switches. */
-    char caller[64];
+    char caller[64], device[64];
     tr_host_get_caller_ip(host, req, is_direct_req, caller, sizeof(caller));
-    unsigned device_off = tr_devices_off(tr_host_device_address(is_direct_req, caller));
+    tr_host_device_address(host, is_direct_req, caller, device, sizeof(device));
+    unsigned device_off = tr_devices_off(device);
 
     if (strcmp(req->path, "/api/ai") == 0 || strncmp(req->path, "/api/ai/", 8) == 0) {
         tr_host_handle_ai(host, conn, req, is_direct_req);
@@ -659,7 +674,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
     if (strcmp(req->path, "/api/clipboard") == 0) {
         bool writing = strcmp(req->method, "POST") == 0;
         if (writing) tr_transfer_clipboard_begin(host->transfer);
-        tr_host_handle_clipboard(host, conn, req);
+        tr_host_handle_clipboard(host, conn, req, device_off | atomic_load(&host->server_off));
         if (writing) tr_transfer_clipboard_suppress(host->transfer);
         return;
     }

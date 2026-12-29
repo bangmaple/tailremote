@@ -151,6 +151,20 @@ final class AIControlTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: log.path + ".1"))
     }
 
+    func testPauseOutlivesTheSessionAndRepeatedStepsAreOneLogLine() throws {
+        let ai = try control(.on)
+        _ = try ai.begin(id: "a", clientID: "ai-1", name: "A", address: "x")
+        for _ in 0..<3 { _ = try ai.step(id: "a", text: "type", x: nil, y: nil) }
+        let entries = try XCTUnwrap(ai.payload(withLog: true)["log"] as? [[String: Any]])
+        XCTAssertEqual(entries.filter { $0["event"] as? String == "step" }.count, 1)
+        ai.setPaused(true)
+        ai.end(id: "a")
+        _ = try ai.begin(id: "b", clientID: "ai-1", name: "A", address: "x")
+        XCTAssertEqual(try ai.step(id: "b", text: "t", x: nil, y: nil), "paused")
+        ai.setPaused(false)
+        XCTAssertEqual(try ai.step(id: "b", text: "t", x: nil, y: nil), "active")
+    }
+
     func testControlCharactersAreStripped() {
         XCTAssertEqual(AIControl.clean("a\u{0}b\nc\u{202E}d é"), "abcd é")
     }

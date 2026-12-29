@@ -202,7 +202,7 @@ static void on_capture_frame(const tr_frame_t *frame, void *userdata) {
 static void on_audio_packet(const uint8_t *opus_data, size_t opus_len,
                             int64_t pts_us, void *userdata) {
     tr_session_t *s = (tr_session_t *)userdata;
-    if (!s || !s->rtc || !opus_data || opus_len == 0 || tr_session_off(s, TR_OFF_SOUND)) return;
+    if (!s || !s->rtc || s->ai || !opus_data || opus_len == 0 || tr_session_off(s, TR_OFF_SOUND)) return;
     uint32_t rtp_ts = (uint32_t)(((uint64_t)pts_us * 48ULL) / 1000ULL);
     tailrtc_send_audio_packet(s->rtc, opus_data, opus_len, rtp_ts);
 }

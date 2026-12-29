@@ -57,7 +57,7 @@ private:
         std::string id, name, address, text;
         std::optional<double> x, y;
         uint64_t started = 0, stepAt = 0, stepUntil = 0, yieldUntil = 0;
-        bool allowed = false, paused = false;
+        bool allowed = false;
     };
     struct Question {
         std::string id, session, text, answer;
@@ -72,6 +72,7 @@ private:
     Clock clock_;
     mutable std::mutex mutex_;
     std::string mode_ = "off";
+    bool paused_ = false; // outlives the session, or an AI could shake off a pause by connecting again
     std::wstring logPath_;
     std::optional<Running> run_;
     std::optional<Question> ask_;

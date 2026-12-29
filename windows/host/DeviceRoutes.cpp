@@ -19,7 +19,19 @@ void replyDevices(HostState& state, Res& res) {
 }
 } // namespace
 
-std::string deviceKey(bool direct, const std::string& owner) { return direct ? std::string("direct") : owner; }
+std::string deviceKeyLocked(const HostState& state, bool direct, const std::string& owner) {
+    if (direct) return "direct";
+    const auto has = [&](const std::vector<std::string>& ips) { return std::find(ips.begin(), ips.end(), owner) != ips.end(); };
+    if (has(state.net.selfIps)) return state.net.selfIps.front();
+    for (const auto& peer : state.net.peers)
+        if (has(peer.ips)) return peer.ips.front();
+    return owner;
+}
+
+std::string deviceKey(HostState& state, bool direct, const std::string& owner) {
+    std::lock_guard lock(state.mutex);
+    return deviceKeyLocked(state, direct, owner);
+}
 
 void seeDevice(HostState& state, const std::string& key) {
     if (key.empty()) return;

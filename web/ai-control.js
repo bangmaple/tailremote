@@ -137,7 +137,11 @@ export function installAiControl({ viewer, stage, zoom, input, getHost, getCurre
       input.releaseAll();
     }
     fillDialog();
-    deny.disabled = allow.disabled = false;
+    // A click or key meant for the remote computer must not answer a question that just appeared.
+    deny.disabled = allow.disabled = true;
+    setTimeout(() => {
+      if (shown === question) deny.disabled = allow.disabled = false;
+    }, 500);
     dialog.showModal();
     dialog.focus();
   }

@@ -11,7 +11,7 @@ static void apply(tr_host_t *host, const char *address, unsigned off) {
     for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
         tr_session_t *s = host->sessions[i];
         if (!s) continue;
-        if (!strcmp(tr_host_device_address(s->direct, s->owner), address)) {
+        if (!strcmp(s->device, address)) {
             atomic_store(&s->device_off, off);
             if (off & TR_OFF_INPUT) {
                 tr_input_t *in = tr_session_input(s);

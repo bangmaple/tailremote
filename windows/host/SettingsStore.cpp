@@ -429,7 +429,8 @@ bool restoreServiceUserAccess() {
 
 std::wstring directory() { return fs::parentPath(resolveSettingsPath()); }
 
-JsonDoc read() {
+JsonDoc read(bool* damaged) {
+    if (damaged) *damaged = true;
     std::lock_guard lock(gSettingsMutex);
     auto path = resolveSettingsPath();
     if (!path.empty()) {
@@ -445,6 +446,7 @@ JsonDoc read() {
     }
     auto text = readSettingsBytes(path);
     auto doc = JsonDoc::parse(text);
+    if (damaged) *damaged = !text.empty() && !doc.isObject();
     if (doc.isObject()) return doc;
     return JsonDoc::parse("{}");
 }

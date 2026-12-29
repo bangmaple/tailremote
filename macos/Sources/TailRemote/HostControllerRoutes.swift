@@ -31,7 +31,8 @@ extension HostController {
             needed = ["files"]
         case "/api/clipboard":
             let body = req.method == "POST" ? try JSONObject.decode(req.body) : [:]
-            if body["files"] != nil && body["text"] == nil && body["html"] == nil {
+            // By type, as the handler does: a null text is no text.
+            if body["files"] != nil && !(body["text"] is String) && !(body["html"] is String) {
                 needed = body["paste"] as? Bool == true ? ["files", "input"] : ["files"]
             } else {
                 needed = ["clipboard"]

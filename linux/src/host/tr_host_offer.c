@@ -409,7 +409,8 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     s->min_bitrate_bps = min_mbps >= 0.3 && min_mbps * 1e6 <= max_bps ? (uint32_t)(min_mbps * 1e6) : 300000u;
     if (s->target_bitrate_bps < s->min_bitrate_bps) s->target_bitrate_bps = s->min_bitrate_bps;
     s->ai = ai;
-    atomic_init(&s->device_off, tr_devices_off(tr_host_device_address(is_direct_req, owner)));
+    tr_host_device_address(host, is_direct_req, owner, s->device, sizeof(s->device));
+    atomic_init(&s->device_off, tr_devices_off(s->device));
     s->show_cursor = show_cursor;
     s->audio_enabled = want_audio;
     s->redirect_audio = redirect_audio && !(atomic_load(&s->device_off) & TR_OFF_SOUND);
@@ -552,7 +553,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
                 tr_vdisp_on_session_attached(&host->vdisp, s->display_id);
                 if (s->ai) tr_ai_start(s->id, agent, owner, s->input);
                 /* The permissions may have changed while the offer was negotiated. */
-                atomic_store(&s->device_off, tr_devices_off(tr_host_device_address(s->direct, owner)));
+                atomic_store(&s->device_off, tr_devices_off(s->device));
                 published = true;
                 tr_host_refresh_idle_inhibit_locked(host);
                 break;
@@ -602,8 +603,8 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         return;
     }
 
-    char name[128];
-    const char *device = tr_host_device_address(is_direct_req, owner);
+    char name[128], device[64];
+    tr_host_device_address(host, is_direct_req, owner, device, sizeof(device));
     device_name(host, device, name, sizeof(name));
     tr_devices_seen(device, name);
     if (ai) notify_ai_session(agent, tr_ai_mode() == TR_AI_ASK);

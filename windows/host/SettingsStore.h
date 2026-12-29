@@ -16,7 +16,7 @@ bool isValidDeviceId(std::string_view id);
 std::string loadOrCreateDeviceId();
 
 // Thread-safe read of %LOCALAPPDATA%\TailRemote\settings.json (returns {} on missing/corrupt).
-JsonDoc read();
+JsonDoc read(bool* damaged = nullptr); // damaged: something is there, but it could not be used
 std::wstring directory();
 bool preserveServiceUser();
 bool restoreServiceUserAccess();

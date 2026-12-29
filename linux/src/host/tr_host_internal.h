@@ -107,6 +107,7 @@ typedef struct tr_session {
     atomic_bool capture_dmabuf;
     bool input_off; /* held keys were released when the input switch went off */
     bool ai;        /* an AI session: video only, input only while it has an open step */
+    char device[64];        /* tr_host_device_address() of the owner */
     atomic_uint device_off; /* TR_OFF_* for this session's device */
     tr_gamepads_t pads;
     atomic_bool report_cursor; /* the client draws the pointer and wants its position */
@@ -204,10 +205,9 @@ static inline bool tr_host_off(tr_host_t *host, unsigned bit) {
     return host && (atomic_load(&host->server_off) & bit) != 0;
 }
 
-/* All Direct Network viewers are one device. */
-static inline const char *tr_host_device_address(bool direct, const char *caller) {
-    return direct ? "direct" : caller;
-}
+/* One key per device: a tailnet peer's first address, whichever one it calls from. All Direct Network
+ * viewers are one device. Takes host->mu. */
+void tr_host_device_address(tr_host_t *host, bool direct, const char *caller, char *out, size_t cap);
 
 /* The host's own switches and those of the session's device. */
 static inline bool tr_session_off(tr_session_t *s, unsigned bit) {
@@ -316,7 +316,8 @@ void tr_host_handle_displays(tr_host_t *host, tailhttp_conn_t *conn, const tailh
 
 /* tr_host_transfer.c */
 void tr_host_handle_drop_target(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
-void tr_host_handle_clipboard(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
+/* off: the TR_OFF_* switches of the host and of the caller's device. */
+void tr_host_handle_clipboard(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req, unsigned off);
 void tr_host_handle_upload(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
 
 void tr_host_media_cursor_shape(tr_session_t *s, uint8_t shape);

@@ -227,7 +227,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             return replyError(res, "TailRTC initialization failed", 400);
         }
         installInputFilter(state, *session, key, isAi);
-        const auto device = deviceKey(isDirect, owner);
+        const auto device = deviceKey(state, isDirect, owner);
         session->setSoundAllowed(!state.devices.blocked(device, "sound"));
         if (state.devices.blocked(device, "input")) session->setInputBlocked(true);
         int rejectStatus = 0;
@@ -431,7 +431,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
     };
     // What this device may not do (Devices page), checked on every use so a change works at once.
     auto may = [&state, ownerOf, isDirect](const Req& r, Res& res, const char* what) {
-        if (!state.devices.blocked(deviceKey(isDirect, ownerOf(r)), what)) return true;
+        if (!state.devices.blocked(deviceKey(state, isDirect, ownerOf(r)), what)) return true;
         replyError(res, "Turned off for this device on the host.", 403);
         return false;
     };
@@ -512,7 +512,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 const std::string displayId = body["display"].isString() ? body.str("display") : "";
                 bool pasted = false;
                 if (std::isfinite(normX) && std::isfinite(normY) &&
-                    !state.devices.blocked(deviceKey(isDirect, ownerOf(r)), "input")) {
+                    !state.devices.blocked(deviceKey(state, isDirect, ownerOf(r)), "input")) {
                     pasted = pasteAtDropPoint(normX, normY, resolveDisplayBounds(displayId));
                 }
                 auto doc = MutJsonDoc::object();

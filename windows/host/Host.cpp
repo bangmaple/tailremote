@@ -116,7 +116,9 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     if (!test) {
         state.ai.setLogPath(fs::join(settings::directory(), L"ai-log.jsonl"));
         state.ai.setMode(settings::read().root().str("aiControl", "off"));
-        state.devices.load(settings::read().root()["devices"]);
+        bool damaged = false;
+        const auto saved = settings::read(&damaged);
+        state.devices.load(saved.root()["devices"], damaged);
     } else if (!localKeyOverride.empty()) {
         state.ai.setLogPath(fs::join(fs::parentPath(localKeyOverride), L"ai-log.jsonl"));
     }
@@ -596,7 +598,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     {
                         std::lock_guard lock(mutex);
                         targets.reserve(sessions.size());
-                        for (const auto& [k, active] : sessions) if (!active.ai && !state.devices.blocked(deviceKey(active.direct, active.owner), "clipboard")) targets.push_back(active.session);
+                        for (const auto& [k, active] : sessions) if (!active.ai && !state.devices.blocked(deviceKeyLocked(state, active.direct, active.owner), "clipboard")) targets.push_back(active.session);
                     }
                     for (const auto& s : targets) s->sendBinary(*event);
                 }

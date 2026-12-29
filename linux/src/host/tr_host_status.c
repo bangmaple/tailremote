@@ -44,10 +44,11 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
             tr_capture_display_hdr(&displays[i]) && tr_encoder_supports_hdr10();
 
     bool local = tr_host_is_local_request(host, req, is_direct_req);
-    char caller[64];
+    char caller[64], device[64];
     tr_host_get_caller_ip(host, req, is_direct_req, caller, sizeof(caller));
+    tr_host_device_address(host, is_direct_req, caller, device, sizeof(device));
     bool gamepad = !tr_host_off(host, TR_OFF_INPUT) && tr_gamepad_available() &&
-                   !(tr_devices_off(tr_host_device_address(is_direct_req, caller)) & TR_OFF_INPUT);
+                   !(tr_devices_off(device) & TR_OFF_INPUT);
     bool hevc = tr_encoder_supports_hevc();
     bool cap_vdisp = tr_capture_supports_virtual_display();
     bool cap_modes = cap_vdisp;

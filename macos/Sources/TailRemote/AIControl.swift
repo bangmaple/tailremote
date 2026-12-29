@@ -17,7 +17,6 @@ final class AIControl: @unchecked Sendable {
         let address: String
         let started: TimeInterval
         var allowed: Bool
-        var paused = false
         var text = ""
         var x: Double?
         var y: Double?
@@ -40,6 +39,8 @@ final class AIControl: @unchecked Sendable {
     private var _mode: AIMode
     private var session: Session?
     private var question: Ask?
+    /// Outlives the session, or an AI could shake off a pause by connecting again.
+    private var paused = false
     private var personAt = -Double.infinity
 
     init(settingsURL: URL = SettingsStore.defaultURL,
@@ -58,11 +59,15 @@ final class AIControl: @unchecked Sendable {
         let ended = lock.withLock { () -> String? in
             guard mode == .off else { return nil }
             _mode = .off
+            paused = false
             return session?.id
         }
         do { try SettingsStore.update(at: settingsURL) { $0["aiControl"] = mode.rawValue } }
         catch { if mode != .off { throw error } }
-        lock.withLock { _mode = mode }
+        lock.withLock {
+            if _mode != mode { paused = false }
+            _mode = mode
+        }
         return ended
     }
 
@@ -129,20 +134,22 @@ final class AIControl: @unchecked Sendable {
     }
 
     func step(id: String, text: String, x: Double?, y: Double?) throws -> String {
-        let (state, accepted) = try lock.withLock { () -> (String, Session?) in
-            guard session?.id == id else { throw Self.notFound }
+        let (state, accepted, renewed) = try lock.withLock { () -> (String, Session?, Bool) in
+            guard let before = session, before.id == id else { throw Self.notFound }
             let state = stateLocked()
-            guard state == "active" else { return (state, nil) }
+            guard state == "active" else { return (state, nil, false) }
             let now = clock()
+            // Long typing renews its step often: one line in the log is enough.
+            let renewed = x == nil && y == nil && now < before.stepUntil && before.text == text
             session!.text = text
             session!.x = x
             session!.y = y
             session!.stepAt = now
             session!.stepUntil = now + Self.stepSeconds
-            return (state, session)
+            return (state, session, renewed)
         }
         if let accepted {
-            record("step", accepted, text)
+            if !renewed { record("step", accepted, text) }
             DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + Self.stepSeconds + 0.05) { [weak self] in
                 self?.expireStep()
             }
@@ -188,7 +195,10 @@ final class AIControl: @unchecked Sendable {
         let (current, waiting) = try lock.withLock { () -> (Session, Bool) in
             guard let current = session else { throw Self.notFound }
             if current.id == id, !current.allowed {
-                if allow { session!.allowed = true }
+                if allow {
+                    session!.allowed = true
+                    paused = false
+                }
                 return (current, true)
             }
             guard let pending = question, pending.id == id, answerLocked(pending) == "pending" else { throw Self.notFound }
@@ -202,8 +212,8 @@ final class AIControl: @unchecked Sendable {
 
     func setPaused(_ paused: Bool) {
         let (current, release) = lock.withLock { () -> (Session?, (@Sendable () -> Void)?) in
-            guard let current = session, current.paused != paused else { return (nil, nil) }
-            session!.paused = paused
+            guard let current = session, self.paused != paused else { return (nil, nil) }
+            self.paused = paused
             if paused { session!.stepUntil = 0 }
             return (current, paused ? current.release : nil)
         }
@@ -244,7 +254,7 @@ final class AIControl: @unchecked Sendable {
     private func stateLocked() -> String {
         guard let session else { return "" }
         if !session.allowed { return "waiting" }
-        if session.paused { return "paused" }
+        if paused { return "paused" }
         return clock() - personAt < Self.yieldSeconds ? "yielding" : "active"
     }
 

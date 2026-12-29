@@ -25,6 +25,7 @@ static void test_text(void) {
     assert(tr_ai_text("Bot \xc3\xa9", 8, true, out, sizeof(out)) && !strcmp(out, "Bot \xc3\xa9"));
     assert(!tr_ai_text("a\nb", 8, true, out, sizeof(out)));
     assert(tr_ai_text("a\nb\x1b\xe2\x80\xae" "c", 8, false, out, sizeof(out)) && !strcmp(out, "abc"));
+    assert(tr_ai_text("a\xd8\x9c" "b", 8, false, out, sizeof(out)) && !strcmp(out, "ab"));
     assert(!tr_ai_text("", 8, false, out, sizeof(out)));
     assert(!tr_ai_text("\x07", 8, false, out, sizeof(out)));
     assert(!tr_ai_text("123456789", 8, false, out, sizeof(out)));
@@ -68,7 +69,19 @@ static void test_session(const char *settings, const char *dir) {
     assert(tr_ai_input_begin("s1"));
     tr_ai_input_end();
     assert(tr_ai_pause(true) && releases == 2 && !tr_ai_input_begin("s1"));
+    /* Connecting again does not shake off the pause; allowing the new session does. */
+    tr_ai_end("s1");
+    tr_ai_start("s1", "bot", "100.64.0.1", in);
+    assert(tr_ai_decide("s1", true) == 1 && tr_ai_state() == TR_AI_ACTIVE && tr_ai_pause(true));
+    assert(tr_ai_set_mode(TR_AI_ASK) && tr_ai_state() == TR_AI_PAUSED);
+    tr_ai_end("s1");
+    assert(tr_ai_set_mode(TR_AI_ON));
+    tr_ai_start("s1", "bot", "100.64.0.1", in);
+    assert(tr_ai_state() == TR_AI_ACTIVE && tr_ai_pause(true));
+    tr_ai_end("s1");
+    tr_ai_start("s1", "bot", "100.64.0.1", in);
     assert(tr_ai_state() == TR_AI_PAUSED && tr_ai_pause(false));
+    assert(tr_ai_set_mode(TR_AI_ASK));
 
     /* A step that runs out releases what is held, without any further message. */
     assert(tr_ai_step("go", NULL, NULL) == TR_AI_ACTIVE);
