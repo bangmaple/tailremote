@@ -48,6 +48,10 @@ const DEFAULTS = {
   touch: 'mouse',
   view: 'fit',
   hud: false,
+  // Set from the phone app's settings; 0 means automatic.
+  bitrate: 0,
+  fpsCap: 0,
+  maxHeight: 0,
 };
 
 startViewer();
@@ -111,8 +115,8 @@ function startViewer() {
   function streamMode(p = prefs) {
     const dataSaver = Boolean(p?.dataSaver);
     return {
-      fps: dataSaver ? 30 : Math.min(hostRefreshTier(), viewerHz),
-      maxBitrateMbps: dataSaver ? 3 : null,
+      fps: Math.min(dataSaver ? 30 : Math.min(hostRefreshTier(), viewerHz), Number(p?.fpsCap) || 120),
+      maxBitrateMbps: Number(p?.bitrate) || (dataSaver ? 3 : null),
     };
   }
 

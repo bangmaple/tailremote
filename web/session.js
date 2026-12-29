@@ -599,6 +599,7 @@ export function initSession({
         clientId: getClientId(),
       };
       if (prefs.dataSaver) request.maxBitrateMbps = 3;
+      if (prefs.bitrate) request.maxBitrateMbps = prefs.bitrate;
       if (prefs.codec !== 'auto') request.codec = prefs.codec;
       if (offerMeta.hdr && !prefs.dataSaver) {
         request.hdr = true;
@@ -607,7 +608,9 @@ export function initSession({
       else if (hevcAutoFallback && prefs.codec === 'auto') request.preferredCodec = 'H264';
       if (offerMeta?.hevcLevel) request.hevcLevel = offerMeta.hevcLevel;
       if (switchDirection) request.switchDirection = true;
-      const maxSize = resolveOfferMaxSize(touchViewer, streamGeometry, Boolean(prefs.dataSaver));
+      // The host fits the picture inside this box, so a large width leaves only the height to limit.
+      const maxSize = prefs.maxHeight ? { maxWidth: 16384, maxHeight: prefs.maxHeight }
+        : resolveOfferMaxSize(touchViewer, streamGeometry, Boolean(prefs.dataSaver));
       if (maxSize) {
         request.maxWidth = maxSize.maxWidth;
         request.maxHeight = maxSize.maxHeight;

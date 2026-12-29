@@ -280,6 +280,20 @@ public final class MainActivity extends Activity {
             line(list, computer.name + "\n" + computer.place(), v -> showDevice(computer.address));
         }
         if (list.getChildCount() == 0) line(list, getString(R.string.no_computers), null);
+        line(list, getString(R.string.all_computers), null);
+        Computers.Computer all = new Computers.Computer("http://all");
+        all.prefs = global();
+        choices(list, all, () -> {
+            getPreferences(MODE_PRIVATE).edit().putString("global", all.prefs).apply();
+            showSettings();
+        });
+        line(list, getString(R.string.about), null);
+        try {
+            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            line(list, "TailRemote " + info.versionName + " (" + info.versionCode + ")\n" + getPackageName(), null);
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private void showDevice(String target) {
@@ -288,26 +302,49 @@ public final class MainActivity extends Activity {
             LinearLayout list = screen(computer.name);
             inDevice = true;
             line(list, getString(R.string.on_phone), null);
-            choice(list, computer, R.string.control, "touch", new int[] {R.string.mouse, R.string.touch}, "mouse", "direct");
-            choice(list, computer, R.string.stream, "dataSaver", new int[] {R.string.maxxing, R.string.data_saver}, "false", "true");
-            choice(list, computer, R.string.sound, "audio", new int[] {R.string.on, R.string.off}, "true", "false");
-            choice(list, computer, R.string.stats, "hud", new int[] {R.string.on, R.string.off}, "true", "false");
+            choices(list, computer, () -> {
+                change(computer, found -> found.prefs = computer.prefs);
+                showDevice(computer.address);
+            });
             line(list, getString(R.string.on_computer, computer.name), null);
             line(list, getString(R.string.host_settings), v -> openWeb(computer.page("/settings/")));
             line(list, getString(R.string.agents), v -> openWeb(computer.page("/agents/")));
         }
     }
 
-    private void choice(LinearLayout list, Computers.Computer computer, int title, String key, int[] labels, String... values) {
-        String[] names = {getString(R.string.as_last), getString(labels[0]), getString(labels[1])};
-        String[] all = {"", values[0], values[1]};
-        int chosen = Math.max(0, java.util.Arrays.asList(all).indexOf(computer.pref(key)));
+    private String global() {
+        return getPreferences(MODE_PRIVATE).getString("global", "");
+    }
+
+    private void choices(LinearLayout list, Computers.Computer target, Runnable saved) {
+        String on = getString(R.string.on);
+        String off = getString(R.string.off);
+        choice(list, target, saved, R.string.control, "touch", new String[] {getString(R.string.mouse), "mouse", getString(R.string.touch), "direct"});
+        choice(list, target, saved, R.string.stream, "dataSaver", new String[] {getString(R.string.maxxing), "false", getString(R.string.data_saver), "true"});
+        choice(list, target, saved, R.string.bitrate, "bitrate", new String[] {"5 Mbps", "5", "10 Mbps", "10", "20 Mbps", "20", "30 Mbps", "30", "50 Mbps", "50"});
+        choice(list, target, saved, R.string.fps, "fpsCap", new String[] {"30", "30", "60", "60", "90", "90", "120", "120"});
+        choice(list, target, saved, R.string.resolution, "maxHeight", new String[] {"720p", "720", "1080p", "1080", "1440p", "1440"});
+        choice(list, target, saved, R.string.sound, "audio", new String[] {on, "true", off, "false"});
+        choice(list, target, saved, R.string.stats, "hud", new String[] {on, "true", off, "false"});
+    }
+
+    /** `options` holds label, value pairs; the first choice leaves the key unset. */
+    private void choice(LinearLayout list, Computers.Computer target, Runnable saved, int title, String key, String[] options) {
+        String[] names = new String[options.length / 2 + 1];
+        String[] values = new String[names.length];
+        names[0] = getString(R.string.automatic);
+        values[0] = "";
+        for (int i = 1; i < names.length; i++) {
+            names[i] = options[2 * i - 2];
+            values[i] = options[2 * i - 1];
+        }
+        int chosen = Math.max(0, java.util.Arrays.asList(values).indexOf(target.pref(key)));
         line(list, getString(title) + ": " + names[chosen], v -> new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setSingleChoiceItems(names, chosen, (dialog, which) -> {
-                    change(computer, found -> found.setPref(key, all[which]));
+                    target.setPref(key, values[which]);
                     dialog.dismiss();
-                    showDevice(computer.address);
+                    saved.run();
                 })
                 .show());
     }
@@ -476,7 +513,7 @@ public final class MainActivity extends Activity {
         List<Computers.Computer> all = loadComputers();
         Computers.use(all, target);
         saveComputers(all);
-        defaults = all.get(0).defaultsScript();
+        defaults = all.get(0).defaultsScript(global());
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
         openWeb(target);
     }

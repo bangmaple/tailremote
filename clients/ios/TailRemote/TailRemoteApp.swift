@@ -81,6 +81,9 @@ struct ContentView: View {
 struct SettingsTab: View {
     let open: (URL) -> Void
     @State private var computers = SavedComputers.load()
+    @State private var global = GlobalPrefs.load()
+
+    private func info(_ key: String) -> String { Bundle.main.infoDictionary?[key] as? String ?? "" }
 
     var body: some View {
         NavigationStack {
@@ -99,6 +102,16 @@ struct SettingsTab: View {
                 if computers.isEmpty {
                     Text("Computers you connect to appear here.").foregroundStyle(.secondary).listRowBackground(Color.card)
                 }
+                PrefsSection(title: "For all computers", prefs: Binding(get: { global }, set: {
+                    global = $0
+                    GlobalPrefs.save($0)
+                }))
+                Section("About") {
+                    LabeledContent("Version", value: info("CFBundleShortVersionString"))
+                    LabeledContent("Build", value: info("CFBundleVersion"))
+                    LabeledContent("ID", value: info("CFBundleIdentifier"))
+                }
+                .listRowBackground(Color.card)
             }
             .scrollContentBackground(.hidden)
             .background(Color.page)
@@ -114,13 +127,14 @@ struct DeviceSettings: View {
 
     var body: some View {
         List {
-            Section("On this phone") {
-                choice("Control", "touch", [("Mouse", "mouse"), ("Touch", "direct")])
-                choice("Stream", "dataSaver", [("Maxxing", "false"), ("Data Saver", "true")])
-                choice("Sound", "audio", [("On", "true"), ("Off", "false")])
-                choice("Stats HUD", "hud", [("On", "true"), ("Off", "false")])
-            }
-            .listRowBackground(Color.card)
+            PrefsSection(title: "On this phone", prefs: Binding(get: { computer.prefs ?? [:] }, set: { prefs in
+                computer.prefs = prefs
+                var list = SavedComputers.load()
+                if let index = list.firstIndex(where: { $0.id == computer.id }) {
+                    list[index].prefs = prefs
+                    SavedComputers.save(list)
+                }
+            }))
             Section("On \(computer.name)") {
                 Button { open(computer.page("/settings/")) } label: { Label("Host settings", image: "settings") }
                 Button { open(computer.page("/agents/")) } label: { Label("AI agents", image: "bot") }
@@ -131,19 +145,28 @@ struct DeviceSettings: View {
         .background(Color.page)
         .navigationTitle(computer.name)
     }
+}
+
+struct PrefsSection: View {
+    let title: String
+    @Binding var prefs: [String: String]
+
+    var body: some View {
+        Section(title) {
+            choice("Control", "touch", [("Mouse", "mouse"), ("Touch", "direct")])
+            choice("Stream", "dataSaver", [("Maxxing", "false"), ("Data Saver", "true")])
+            choice("Bitrate", "bitrate", ["5", "10", "20", "30", "50"].map { ("\($0) Mbps", $0) })
+            choice("Frame rate", "fpsCap", ["30", "60", "90", "120"].map { ($0, $0) })
+            choice("Resolution", "maxHeight", ["720", "1080", "1440"].map { ("\($0)p", $0) })
+            choice("Sound", "audio", [("On", "true"), ("Off", "false")])
+            choice("Stats HUD", "hud", [("On", "true"), ("Off", "false")])
+        }
+        .listRowBackground(Color.card)
+    }
 
     private func choice(_ title: String, _ key: String, _ options: [(String, String)]) -> some View {
-        Picker(title, selection: Binding(get: { computer.prefs?[key] ?? "" }, set: { value in
-            var list = SavedComputers.load()
-            var prefs = computer.prefs ?? [:]
-            prefs[key] = value.isEmpty ? nil : value
-            computer.prefs = prefs
-            if let index = list.firstIndex(where: { $0.id == computer.id }) {
-                list[index].prefs = prefs
-                SavedComputers.save(list)
-            }
-        })) {
-            Text("As last used").tag("")
+        Picker(title, selection: Binding(get: { prefs[key] ?? "" }, set: { prefs[key] = $0.isEmpty ? nil : $0 })) {
+            Text("Default").tag("")
             ForEach(options, id: \.1) { Text($0.0).tag($0.1) }
         }
     }

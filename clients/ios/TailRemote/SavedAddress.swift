@@ -30,13 +30,21 @@ extension Computer {
         return parts?.url ?? address
     }
 
-    /// `prefs` as the object web/app.js reads.
+    /// This computer's choices over the ones for all computers, as the object web/app.js reads.
     var defaultsScript: String {
-        let saved: [String: String] = prefs ?? [:]
-        let values: [String: Any] = saved.mapValues { value in value == "true" ? true : value == "false" ? false : value as Any }
+        let all = GlobalPrefs.load().merging(prefs ?? [:]) { $1 }
+        let values: [String: Any] = all.mapValues { value in
+            value == "true" ? true : value == "false" ? false : Int(value) ?? value as Any
+        }
         guard !values.isEmpty, let data = try? JSONSerialization.data(withJSONObject: values) else { return "" }
         return "window.tailremoteDefaults = \(String(decoding: data, as: UTF8.self));"
     }
+}
+
+/// Choices for all computers. They hold no secrets, so plain defaults do.
+enum GlobalPrefs {
+    static func load() -> [String: String] { UserDefaults.standard.dictionary(forKey: "prefs") as? [String: String] ?? [:] }
+    static func save(_ prefs: [String: String]) { UserDefaults.standard.set(prefs, forKey: "prefs") }
 }
 
 extension [Computer] {

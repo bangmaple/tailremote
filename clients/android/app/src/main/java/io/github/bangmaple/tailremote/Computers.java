@@ -37,11 +37,22 @@ final class Computers {
             prefs = next.toString().replaceAll(",$", "");
         }
 
+        /** This computer's choices over the ones for all computers. */
+        String defaultsScript(String global) {
+            Computer all = new Computer(address);
+            all.prefs = global;
+            for (String pair : prefs.split(",")) {
+                int at = pair.indexOf('=');
+                if (at > 0) all.setPref(pair.substring(0, at), pair.substring(at + 1));
+            }
+            return all.defaultsScript();
+        }
+
         /** The preferences as the object web/app.js reads. Only known words pass. */
         String defaultsScript() {
             StringBuilder values = new StringBuilder();
             for (String pair : prefs.split(",")) {
-                if (!pair.matches("(touch=(mouse|direct))|((dataSaver|audio|hud)=(true|false))")) continue;
+                if (!pair.matches("(touch=(mouse|direct))|((dataSaver|audio|hud)=(true|false))|((bitrate|fpsCap|maxHeight)=[0-9]{1,4})")) continue;
                 String[] kv = pair.split("=");
                 String value = kv[0].equals("touch") ? "'" + kv[1] + "'" : kv[1];
                 values.append(kv[0]).append(':').append(value).append(',');

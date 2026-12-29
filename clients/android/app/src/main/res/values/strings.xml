@@ -31,7 +31,12 @@
     <string name="stream">Stream</string>
     <string name="sound">Sound</string>
     <string name="stats">Stats HUD</string>
-    <string name="as_last">As last used</string>
+    <string name="automatic">Default</string>
+    <string name="bitrate">Bitrate</string>
+    <string name="fps">Frame rate</string>
+    <string name="resolution">Resolution</string>
+    <string name="all_computers">For all computers</string>
+    <string name="about">About</string>
     <string name="mouse">Mouse</string>
     <string name="touch">Touch</string>
     <string name="maxxing">Maxxing</string>
