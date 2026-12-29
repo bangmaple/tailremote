@@ -13,6 +13,7 @@
 #define A "aaaaaaaa-0000-4000-8000-000000000001"
 #define B "bbbbbbbb-0000-4000-8000-000000000002"
 #define L "cccccccc-0000-4000-8000-000000000003"
+#define WIDE "eeeeeeee-0000-4000-8000-000000000005"
 #define BIG "dddddddd-0000-4000-8000-000000000004"
 
 static char home[] = "/tmp/tr-agents-XXXXXX";
@@ -161,6 +162,14 @@ int main(void) {
     int fd = open(at(".claude/projects/p/" BIG ".jsonl"), O_CREAT | O_WRONLY, 0600);
     const char tail[] = "\n{\"type\":\"user\",\"message\":{\"content\":\"end\"}}\n";
     assert(fd >= 0 && pwrite(fd, tail, sizeof(tail) - 1, 1 << 30) == (ssize_t)sizeof(tail) - 1 && close(fd) == 0);
+    /* A last line longer than the title window, and a folder name whose 200th byte is inside a character. */
+    f = fopen(at(".claude/projects/p/" WIDE ".jsonl"), "w");
+    assert(f);
+    fputs("{\"cwd\":\"/work/a", f);
+    for (int i = 0; i < 120; ++i) fputs("\u00e9", f);
+    fputs("\"}\n{\"x\":\"", f);
+    for (int i = 0; i < 2 << 20; ++i) fputc('x', f);
+    assert(fclose(f) == 0);
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     tr_json_free(messages(BIG, 0));
@@ -169,8 +178,10 @@ int main(void) {
     clock_gettime(CLOCK_MONOTONIC, &t1);
     assert(t1.tv_sec - t0.tv_sec < 2);
     v = take(&jb);
-    assert(tr_jv_len(tr_jv_get(v, "sessions")) == 3 && !session(v, L));
+    assert(tr_jv_len(tr_jv_get(v, "sessions")) == 4 && !session(v, L));
     assert(!strcmp(field(session(v, A), "title"), "Mine") && !strcmp(field(session(v, A), "cwd"), "/work/app"));
+    assert(!strncmp(field(session(v, WIDE), "cwd"), "/work/a", 7));
+    assert(strlen(field(session(v, WIDE), "title")) == 199);
     assert(!strcmp(field(session(v, A), "status"), "busy") && !strcmp(field(session(v, B), "status"), "closed"));
     tr_json_free(v);
 

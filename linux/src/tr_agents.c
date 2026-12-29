@@ -261,6 +261,14 @@ static int open_session(const session_t *s, struct stat *st) {
     return fd;
 }
 
+/* Copies at most cap - 1 bytes without splitting a UTF-8 character. */
+static void copy_text(char *out, size_t cap, const char *text) {
+    size_t n = strnlen(text, cap - 1);
+    while (text[n] && n && ((unsigned char)text[n] & 0xc0) == 0x80) --n;
+    memcpy(out, text, n);
+    out[n] = '\0';
+}
+
 /* Copies string `key` of the newest record in buf that has it. `type` NULL = any record. */
 static bool last_value(const char *buf, size_t len, const char *type, const char *key, char *out, size_t cap) {
     char needle[64];
@@ -274,12 +282,7 @@ static bool last_value(const char *buf, size_t len, const char *type, const char
             tr_jv_t *v = tr_json_parse(buf + start, end - start);
             const char *value = tr_jv_str(tr_jv_get(v, key), "");
             bool found = value[0] && (!type || !strcmp(tr_jv_str(tr_jv_get(v, "type"), ""), type));
-            if (found) {
-                size_t n = strnlen(value, cap - 1);
-                while (value[n] && n && ((unsigned char)value[n] & 0xc0) == 0x80) --n;
-                memcpy(out, value, n);
-                out[n] = '\0';
-            }
+            if (found) copy_text(out, cap, value);
             tr_json_free(v);
             if (found) return true;
         }
@@ -294,7 +297,7 @@ void tr_agents_write_sessions(tr_jb_t *jb, const char *home) {
     session_t *list = find_sessions(home, &count);
     live_t *live = malloc(sizeof(*live) * MAX_LIVE);
     int live_count = live ? find_live(home, live) : 0;
-    char *buf = malloc(TITLE_WINDOW);
+    char *buf = malloc(PAGE_WINDOW);
     tr_jb_obj_begin(jb);
     tr_jb_kv_arr_begin(jb, "sessions");
     for (size_t i = 0; buf && i < count && i < MAX_SESSIONS; ++i) {
@@ -304,13 +307,17 @@ void tr_agents_write_sessions(tr_jb_t *jb, const char *home) {
         if (fd < 0) continue;
         uint64_t size = (uint64_t)st.st_size;
         size_t len = read_at(fd, buf, TITLE_WINDOW, size > TITLE_WINDOW ? size - TITLE_WINDOW : 0);
-        close(fd);
         char title[256], cwd[PATH_MAX] = "";
-        last_value(buf, len, NULL, "cwd", cwd, sizeof(cwd));
+        /* One long last line, such as a pasted image, can fill the small window. */
+        if (!last_value(buf, len, NULL, "cwd", cwd, sizeof(cwd)) && size > TITLE_WINDOW) {
+            len = read_at(fd, buf, PAGE_WINDOW, size > PAGE_WINDOW ? size - PAGE_WINDOW : 0);
+            last_value(buf, len, NULL, "cwd", cwd, sizeof(cwd));
+        }
+        close(fd);
         if (!last_value(buf, len, "custom-title", "customTitle", title, sizeof(title)) &&
             !last_value(buf, len, "ai-title", "aiTitle", title, sizeof(title))) {
             const char *slash = strrchr(cwd, '/');
-            snprintf(title, sizeof(title), "%.200s", slash && slash[1] ? slash + 1 : s->project);
+            copy_text(title, 201, slash && slash[1] ? slash + 1 : s->project);
         }
         const live_t *running = &none;
         for (int j = 0; j < live_count; ++j) if (!strcmp(live[j].id, s->id)) running = &live[j];

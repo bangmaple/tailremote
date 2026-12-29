@@ -13,7 +13,7 @@ static void send_value(tailhttp_conn_t *conn, tr_jb_t *jb) {
     free(json);
 }
 
-/* Read only. Conversations can hold secrets, so these routes stay closed until the owner opens them. */
+/* Read only. Conversations can hold secrets, so these routes are off by default. Like every switch, a tailnet viewer can turn them on. */
 void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
     static const char sessions[] = "/api/agents/sessions/";
     if (!tailhttp_header(req, "X-TailRemote")) {
