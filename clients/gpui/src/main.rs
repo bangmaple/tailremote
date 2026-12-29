@@ -8,6 +8,7 @@ mod clipboard;
 #[cfg_attr(target_os = "macos", path = "decoder_mac.rs")]
 #[cfg_attr(not(target_os = "macos"), path = "decoder_pc.rs")]
 mod decoder;
+mod gamepad;
 #[cfg(target_os = "macos")]
 mod h264;
 mod media;
@@ -161,6 +162,7 @@ impl View {
         os::capture_keyboard(tx.clone(), ui.clone(), clip.clone(), local_keys.clone(), held.clone(), game.clone());
         clipboard::clipboard_sync(api.clone(), ui.clone(), clip_rx, active.clone());
         let pads: Arc<AtomicBool> = Default::default();
+        gamepad::start(tx.clone(), active.clone(), pads.clone());
         let (mut states, ai_wake) = ai::watch(api.clone(), pads);
         cx.spawn(async move |this, cx| {
             while let Some(state) = states.next().await {
