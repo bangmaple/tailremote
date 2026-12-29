@@ -167,7 +167,10 @@ export function initSession({
     }
     session.pc.close();
     if (deleteRemote && id) {
-      const why = session.why ? '?why=' + encodeURIComponent(session.why.slice(0, 250)) : '';
+      // Also for a viewer that saw nothing but never tripped the watchdog.
+      const box = video.getBoundingClientRect?.();
+      const seen = `closed: video=${video.videoWidth}x${video.videoHeight}/${video.readyState}/${video.paused} shown=${video.getVideoPlaybackQuality?.().totalVideoFrames} box=${Math.round(box?.x)},${Math.round(box?.y)},${Math.round(box?.width)}x${Math.round(box?.height)} overlay=${$('connection')?.hidden === false} standalone=${Boolean(navigator.standalone)}`;
+      const why = '?why=' + encodeURIComponent((session.why || seen).slice(0, 250));
       const path = '/api/sessions/' + encodeURIComponent(id) + why;
       fetch(path, { method: 'DELETE', keepalive: pageExit }).catch(() => {});
     }
