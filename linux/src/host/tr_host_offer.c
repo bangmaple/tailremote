@@ -154,7 +154,9 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     int fps = 60;
     uint32_t max_bps = 50000000u;
     const tr_jv_t *fps_v = tr_jv_get(body, "fps");
-    if (fps_v && !tr_host_parse_valid_fps(fps_v, &fps)) {
+    if (fps_v && tr_jv_get(body, "agent") && tr_jv_is_int(fps_v) && tr_jv_i64(fps_v, 0) == 10) {
+        fps = 10; /* an AI reads still pictures and asks for few of them */
+    } else if (fps_v && !tr_host_parse_valid_fps(fps_v, &fps)) {
         tr_json_free(body);
         tailhttp_send_error(conn, 400, "Unsupported frame rate", NULL, false);
         return;
@@ -563,6 +565,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     pthread_mutex_unlock(&host->mu);
     if (published || displaced_count > 0) tr_host_sync_sleep_inhibit(host);
     for (int i = 0; i < displaced_count; ++i) {
+        if (displaced[i]->ai) tr_ai_end(displaced[i]->id);
         if (displaced[i]->rtc) {
             tailrtc_send_datachannel(displaced[i]->rtc, "session-replaced", 16);
         }

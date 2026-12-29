@@ -64,6 +64,8 @@ void tr_host_kick_session(tr_host_t *host, const char *id, const char *why) {
     pthread_mutex_unlock(&host->mu);
     if (!found) return;
     tr_host_sync_sleep_inhibit(host);
+    /* At once: the AI's next call must answer 404, not act for another 200 ms. */
+    if (found->ai) tr_ai_end(found->id);
     if (found->rtc) tailrtc_send_datachannel(found->rtc, "session-replaced", 16);
     fprintf(stderr, "session %.6s: %s\n", found->id, why);
     usleep(200000); /* the send only queues */
