@@ -214,7 +214,10 @@ pub fn session(
     // The local address that routes to the host is our ICE candidate.
     let authority = api.base.split("://").nth(1).ok_or("bad host URL")?;
     let host = authority.rsplit_once(':').map_or((authority, 443), |(h, p)| (h, p.parse().unwrap_or(443)));
-    let remote = host.to_socket_addrs()?.find(|a| a.is_ipv4()).ok_or("host has no IPv4 address")?;
+    let remote = (host.to_socket_addrs().ok())
+        .and_then(|mut found| found.find(|a| a.is_ipv4()))
+        .or_else(|| Some((crate::api::tailnet_ip(host.0)?, host.1).into()))
+        .ok_or("host has no IPv4 address")?;
     let probe = UdpSocket::bind("0.0.0.0:0")?;
     probe.connect(remote)?;
     let socket = UdpSocket::bind((probe.local_addr()?.ip(), 0))?;

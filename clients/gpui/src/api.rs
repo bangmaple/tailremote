@@ -3,8 +3,11 @@
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{self, Read};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -89,6 +92,34 @@ fn windows_name(name: &str) -> bool {
         && !["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
 }
 
+/// Asks Tailscale for a tailnet computer's address. With "Use Tailscale DNS" off the system cannot look its name up.
+pub fn tailnet_ip(host: &str) -> Option<IpAddr> {
+    let (name, _) = host.strip_suffix(".ts.net")?.split_once('.')?;
+    // An app opened from the Dock has no /usr/local/bin in its PATH.
+    let tool = if cfg!(target_os = "macos") { "/usr/local/bin/tailscale" } else { "tailscale" };
+    let out = std::process::Command::new(tool).args(["ip", "-4", name]).output().ok()?;
+    String::from_utf8(out.stdout).ok()?.trim().parse().ok()
+}
+
+#[derive(Debug, Default)]
+struct Names(DefaultResolver);
+
+impl Resolver for Names {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> std::result::Result<ResolvedSocketAddrs, ureq::Error> {
+        self.0.resolve(uri, config, timeout).or_else(|e| {
+            let ip = uri.host().and_then(tailnet_ip).ok_or(e)?;
+            let mut found = self.empty();
+            found.push((ip, uri.port_u16().unwrap_or(443)).into());
+            Ok(found)
+        })
+    }
+}
+
 impl Api {
     /// `base` is the host's address, with `/?token=...` behind it when the host runs in Direct Network mode.
     pub fn new(base: &str) -> Self {
@@ -104,7 +135,7 @@ impl Api {
             .timeout_recv_response(Some(Duration::from_secs(30)))
             .http_status_as_error(false)
             .build();
-        Api { base: base.trim_end_matches('/').into(), cookie, agent: config.into() }
+        Api { base: base.trim_end_matches('/').into(), cookie, agent: ureq::Agent::with_parts(config, DefaultConnector::default(), Names::default()) }
     }
 
     pub fn get(&self, path: &str) -> Result<impl Read + use<>> {
@@ -243,6 +274,13 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tailnet_names_only() {
+        for other in ["localhost", "192.168.1.2", "example.com", "ts.net", "x.ts.net"] {
+            assert_eq!(tailnet_ip(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn names() {
