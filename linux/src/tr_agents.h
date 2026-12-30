@@ -16,8 +16,12 @@ void tr_agents_write_list(tr_jb_t *jb, const char *home, const char *path);
 void tr_agents_write_sessions(tr_jb_t *jb, const char *home);
 /* `before` is the byte offset where the previous page began; 0 = newest. `seen` is the "size" of the last answer:
  * nothing new since then leaves out "messages". `agent` names a subagent of that conversation; "" = none.
+ * `chain` is the "chain" of the newer page, so that rewound messages stay out; "" = newest page.
+ * Besides "user" and "assistant" a role can be "done" (a turn ended after "ms") or "retry" (a request failed).
+ * "queue" holds the messages that the agent has not read yet.
  * Returns 200, 400 or 404. */
-int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, const char *agent, uint64_t before, uint64_t seen);
+int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, const char *agent, uint64_t before, uint64_t seen,
+                             const char *chain);
 /* The tool calls of the messages whose "at" are in the comma separated list: {"tools":[{"name","text","cut"}]}. */
 int tr_agents_write_tools(tr_jb_t *jb, const char *home, const char *id, const char *agent, const char *at);
 /* The subagents that work now: {"agents":[{"id","title","model","effort","context","window"}]}. */
@@ -30,6 +34,8 @@ bool tr_agents_find_program(const char *program, const char *path, char *out, si
 /* The Claude Code process that has this session open, or 0.
  * `status` (may be NULL) gets "busy", "idle", "waiting" (it asks something) or "closed". */
 pid_t tr_agents_live(const char *home, const char *id, const char **status);
+/* Whether an idle session still runs a command in the background. */
+bool tr_agents_has_shell(const char *home, const char *id);
 /* What Claude Code calls the running session, else its folder. False when it is not running. */
 bool tr_agents_live_name(const char *home, const char *id, char *out, size_t cap);
 /* Gives a saved conversation another title. Returns 200, 400, 404 or 500. */
@@ -58,6 +64,26 @@ int tr_agents_mirror(pid_t pid);
 /* A chat message, then Enter. 409 while the agent asks something: Enter would answer it.
  * An agent outside these terminals gets it in its own window; 500 = that window cannot be reached. */
 int tr_agents_term_message(const char *home, const char *id, const char *text);
+/* A Claude Code command such as "/model opus". 400 = not one line that starts with "/". */
+int tr_agents_term_command(const char *home, const char *id, const char *text);
+/* Goes back to before a message, through Claude Code's own /rewind menu. `newer` = the texts of all later messages.
+ * `choice` "" adds {"choices":[label]} and leaves everything as it is; else that choice is made.
+ * 404 = the menu does not list it, 409 = the agent is not idle, 500 = the menu did not answer. */
+int tr_agents_term_rewind(tr_jb_t *jb, const char *home, const char *id, const char *text, const tr_jv_t *newer, const char *choice);
+/* Ends the agent and goes on with the same conversation in the same place under another profile.
+ * 409 = not idle, 400 = it could not go on there, so it was not ended, 500 = it did not end or start. */
+int tr_agents_term_switch(const char *home, const char *path, const char *id, const char *profile);
+/* Adds {"line","question","choices"}, read from the agent's screen: what it says about its work now, such as
+ * "Thinking… (12s)", and the text and numbered choices ({"key","label"}) of a dialog that is open there. */
+int tr_agents_term_working(tr_jb_t *jb, const char *home, const char *id);
+/* Runs argv without a shell; true on exit status 0. `input` (may be NULL) stays open until `until` is in the output. */
+bool tr_agents_run(char *const argv[], const char *input, const char *until, char *out, size_t cap);
+/* Adds what the running session can be set to: {"profile","commands","models","config","plugins","mcp"}. */
+int tr_agents_write_choices(tr_jb_t *jb, const char *home, const char *path, const char *id);
+/* Turns a plugin on or off in the profile of a running session, which then loads its plugins again. */
+int tr_agents_set_plugin(const char *home, const char *path, const char *id, const char *plugin, const char *scope, bool on);
+/* The profile folder a running agent uses, such as ".claude-work". False when it is not one in the home folder. */
+bool tr_agents_profile_of(const char *home, pid_t agent, char *out, size_t cap);
 int tr_agents_term_resize(const char *id, int cols, int rows);
 int tr_agents_term_show(const char *id);
 int tr_agents_term_stop(const char *id);

@@ -60,7 +60,8 @@ static int answer_ask(const tailhttp_req_t *req, tr_jb_t *jb, const char *id) {
     return status;
 }
 
-/* POST sessions = start or resume; then sessions/<id>/terminal (keys and size), /message, /rename, /delete or /stop. */
+/* POST sessions = start or resume; then sessions/<id>/terminal (keys and size), /message, /command,
+ * /plugin, /rewind, /profile, /rename, /delete or /stop. */
 static int change(tr_jb_t *jb, const tailhttp_req_t *req, const char *home, const char *path) {
     static const char sessions[] = "/api/agents/sessions";
     if (strncmp(req->path, sessions, sizeof(sessions) - 1)) return 404;
@@ -97,6 +98,25 @@ static int change(tr_jb_t *jb, const tailhttp_req_t *req, const char *home, cons
             if (status == 200) fprintf(stderr, "[agents] %s showed session %s on this screen\n", req->peer_ip, id);
         } else if (slash && !strcmp(slash, "/message")) {
             status = tr_agents_term_message(home, id, tr_jv_str(tr_jv_get(body, "text"), ""));
+        } else if (slash && !strcmp(slash, "/command")) {
+            status = tr_agents_term_command(home, id, tr_jv_str(tr_jv_get(body, "text"), ""));
+            if (status == 200) fprintf(stderr, "[agents] %s sent a command to session %s\n", req->peer_ip, id);
+        } else if (slash && !strcmp(slash, "/plugin")) {
+            status = tr_agents_set_plugin(home, path, id, tr_jv_str(tr_jv_get(body, "plugin"), ""),
+                                          tr_jv_str(tr_jv_get(body, "scope"), ""), tr_jv_bool(tr_jv_get(body, "on"), false));
+            if (status == 200) fprintf(stderr, "[agents] %s changed a plugin of session %s\n", req->peer_ip, id);
+        } else if (slash && !strcmp(slash, "/profile")) {
+            status = tr_agents_term_switch(home, path, id, tr_jv_str(tr_jv_get(body, "profile"), ""));
+            if (status == 200) fprintf(stderr, "[agents] %s moved session %s to another profile\n", req->peer_ip, id);
+        } else if (slash && !strcmp(slash, "/rewind")) {
+            const char *choice = tr_jv_str(tr_jv_get(body, "choice"), "");
+            status = tr_agents_term_rewind(jb, home, id, tr_jv_str(tr_jv_get(body, "text"), ""),
+                                           tr_jv_get(body, "newer"), choice);
+            if (status == 200 && *choice) fprintf(stderr, "[agents] %s rewound session %s\n", req->peer_ip, id);
+            if (status == 200 && !*choice) {
+                tr_json_free(body);
+                return status;
+            }
         } else if (slash && !strcmp(slash, "/terminal")) {
             int cols = (int)tr_jv_i64(tr_jv_get(body, "cols"), 0), rows = (int)tr_jv_i64(tr_jv_get(body, "rows"), 0);
             const char *input = tr_jv_str(tr_jv_get(body, "input"), "");
@@ -187,11 +207,12 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
         if (slash && (size_t)(slash - id) < sizeof(name)) memcpy(name, id, (size_t)(slash - id));
         tailhttp_query_param(req, "agent", agent, sizeof(agent));
         if (slash && !strcmp(slash, "/messages")) {
-            char before[24] = "", seen[24] = "";
+            char before[24] = "", seen[24] = "", chain[40] = "";
+            tailhttp_query_param(req, "chain", chain, sizeof(chain));
             tailhttp_query_param(req, "before", before, sizeof(before));
             tailhttp_query_param(req, "seen", seen, sizeof(seen));
             bool number = strspn(before, "0123456789") == strlen(before) && strspn(seen, "0123456789") == strlen(seen);
-            status = number ? tr_agents_write_messages(&jb, home, name, agent, strtoull(before, NULL, 10), strtoull(seen, NULL, 10))
+            status = number ? tr_agents_write_messages(&jb, home, name, agent, strtoull(before, NULL, 10), strtoull(seen, NULL, 10), chain)
                             : 400;
         } else if (slash && !strcmp(slash, "/tools")) {
             char at[1024] = "";
@@ -199,6 +220,10 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
             status = tr_agents_write_tools(&jb, home, name, agent, at);
         } else if (slash && !strcmp(slash, "/agents")) {
             status = tr_agents_write_subagents(&jb, home, name);
+        } else if (slash && !strcmp(slash, "/choices")) {
+            status = tr_agents_write_choices(&jb, home, search, name);
+        } else if (slash && !strcmp(slash, "/working")) {
+            status = tr_agents_term_working(&jb, home, name);
         } else if (slash && !strcmp(slash, "/terminal")) {
             status = tr_agents_term_screen(&jb, home, name);
         }
@@ -212,13 +237,21 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
                         status == 403   ? "Chat works with Claude only. Type in the terminal."
                         : status == 400   ? (strstr(req->path, "/rename") ? "A title needs 1 to 200 characters on one line."
                                              : strstr(req->path, "/message") ? "A message cannot start with ! or /. Type that in the terminal."
+                                             : strstr(req->path, "/command") ? "A command is one line that starts with /."
+                                             : strstr(req->path, "/profile") ? "This session cannot go on with that profile, so it was left as it is."
                                                           : "Invalid request.")
                         : status == 409 ? (strstr(req->path, "/asks/") ? "This was already answered."
-                                         : strstr(req->path, "/message") ? "The agent is asking a question. Answer it in its terminal."
+                                         : strstr(req->path, "/message") || strstr(req->path, "/command") ? "The agent is asking a question. Answer it in its terminal."
                                                                         : strstr(req->path, "/delete") ? "This conversation is running. Stop it first."
+                                                                        : strstr(req->path, "/rewind") || strstr(req->path, "/profile") ? "The agent or a command of it is still running. Wait until it is done."
+                                                                        : strstr(req->path, "/choices") ? "Another device is asking for this list. Try again."
                                                                         : "This session is open in another program.")
                         : status == 500 ? (file ? "The file could not be saved on that computer."
-                                           : strstr(req->path, "/message") || strstr(req->path, "/terminal") ? "This agent's window cannot be reached from here."
+                                           : strstr(req->path, "/message") || strstr(req->path, "/command") || strstr(req->path, "/terminal") ? "This agent's window cannot be reached from here."
+                                           : strstr(req->path, "/rewind") ? "Claude Code did not answer as expected. Look at its terminal."
+                                           : strstr(req->path, "/profile") ? "The profile could not be changed. Look at its terminal."
+                                           : strstr(req->path, "/choices") ? "Claude Code did not answer."
+                                           : strstr(req->path, "/plugin") ? "Claude Code did not change the plugin."
                                            : strstr(req->path, "/delete") ? "Could not move it to the trash."
                                            : strstr(req->path, "/rename") ? "Could not save the title."
                                                                           : "Could not start the terminal.")

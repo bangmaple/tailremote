@@ -61,6 +61,64 @@ export function detail({ model, effort, context, window: most } = {}) {
 export const withFiles = (text, paths) => (paths.length
   ? `${text.trim() ? `${text.trim()}\n\n` : ''}Attached files:\n${paths.map((path) => `- ${path}`).join('\n')}` : text);
 
+/** "2h 5m", "1m 31s" or "4s". */
+export function duration(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`;
+  return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+}
+
+/** Claude Code saves its commands and their answers as marked text. Shows them as typed, the answer with the role "output". */
+export function tidy(messages) {
+  return messages.flatMap((message) => {
+    const text = message.text || '';
+    const name = /^\s*(?:<command-message>[^<]*<\/command-message>\s*)?<command-name>([^<]*)<\/command-name>/.exec(text)?.[1];
+    if (name) return [{ ...message, role: 'user', command: true, text: `${name} ${/<command-args>([^]*?)<\/command-args>/.exec(text)?.[1] || ''}`.trim() }];
+    if (/^\s*<local-command-caveat>/.test(text)) return [];
+    if (/^\s*\[Request interrupted by user[^\]]*\]\s*$/.test(text)) return [{ ...message, role: 'output', text: 'Interrupted' }];
+    const output = /^\s*<local-command-std(?:out|err)>([^]*?)(?:<\/local-command-std(?:out|err)>|$)/.exec(text);
+    // eslint-disable-next-line no-control-regex
+    return output ? [{ ...message, role: 'output', text: output[1].replace(/\x1b\[[0-9;]*m/g, '').trim() }].filter((item) => item.text) : [message];
+  });
+}
+
+/** The model and effort chosen since the agent's last answer, which still names the old ones. */
+export function changed(messages) {
+  let found = {};
+  for (const { role, error, text = '' } of tidy(messages)) {
+    if (role === 'assistant' && !error) found = {};
+    if (role !== 'output') continue;
+    const model = /^Set model to (.+?)(?= and saved| \(|$)/m.exec(text)?.[1];
+    const effort = /^Set effort level to (\w+)/m.exec(text)?.[1];
+    found = { ...found, ...(model && { model }), ...(effort && { effort }) };
+  }
+  return found;
+}
+
+/** When the running turn began: the first own message after the end of the one before. 0 when that is not on the page. */
+export function turnStart(messages) {
+  let start = 0;
+  for (const { role, time, command } of tidy(messages)) {
+    if (role === 'done') start = 0;
+    else if (role === 'user' && !command && !start) start = Date.parse(time) || 0;
+  }
+  return start;
+}
+
+/** The commands for what is typed after "/": names that start with it first. */
+export function matching(commands, text) {
+  const wanted = /^\/(\S*)$/.exec(text)?.[1].toLowerCase();
+  if (wanted === undefined) return [];
+  const place = ({ name }) => name.toLowerCase().indexOf(wanted);
+  return commands.filter((item) => place(item) >= 0).sort((x, y) => Math.min(1, place(x)) - Math.min(1, place(y))).slice(0, 50);
+}
+
+/** A long text can come back cut. */
+const same = (x, y) => {
+  const n = Math.min(x.length, y.length);
+  return x === y || (n > 300 && x.slice(0, n) === y.slice(0, n));
+};
+
 /** Joins agent messages that only used tools, which can be dozens in a row. */
 export function mergeTools(messages) {
   const merged = [];
@@ -68,10 +126,10 @@ export function mergeTools(messages) {
     const last = merged.at(-1);
     const tools = message.tools || [];
     const at = tools.length && Number.isSafeInteger(message.at) ? [message.at] : [];
-    if (last && !last.text && !message.text && last.role !== 'user' && message.role !== 'user') {
+    if (last && !last.text && !message.text && last.role === 'assistant' && message.role === 'assistant') {
       last.tools = [...last.tools, ...tools];
       last.at = [...last.at, ...at];
-    } else merged.push({ ...message, tools, at });
+    } else merged.push({ ...message, tools, at, from: message.at });
   }
   return merged;
 }
@@ -168,7 +226,16 @@ export function markdown(node, text) {
 
 /** Agent text is untrusted, so it only ever becomes text. `showTools(at, node)` fills in what the tools were asked to do. */
 export function messageView(message, showTools) {
-  const view = element('article', `message ${message.role === 'user' ? 'user' : 'agent'}`);
+  const view = element('article', `message ${message.role === 'user' || message.role === 'output' ? message.role : 'agent'}${message.error ? ' error' : ''}`);
+  view.from = message.from;
+  if (message.role === 'done') {
+    view.append(element('p', 'meta', `\u273b Worked for ${duration(message.ms)}${when(message.time) && `, done ${new Date(message.time).toLocaleTimeString(undefined, { timeStyle: 'short' })}`}`));
+    return view;
+  }
+  if (message.role === 'output') {
+    view.append(element('div', 'text', message.text));
+    return view;
+  }
   if (message.text) view.append(message.role === 'user' ? element('div', 'text', message.text) : markdown(element('div', 'rich'), message.text));
   const counts = new Map();
   for (const tool of message.tools || []) counts.set(tool, (counts.get(tool) || 0) + 1);
@@ -192,11 +259,11 @@ export function frame({ screen, x, y }) {
   return `\x1b[H\x1b[2J\x1b[3J${screen.replace(/\n$/, '').replace(/\n/g, '\x1b[0m\r\n')}\x1b[0m\x1b[${y + 1};${x + 1}H`;
 }
 
-async function request(path, body, host = '') {
+async function request(path, body, host = '', wait = 15000) {
   const headers = { 'X-TailRemote': '1' };
   const response = await fetch(host + path, body
-    ? { signal: AbortSignal.timeout(15000), method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-    : { signal: AbortSignal.timeout(15000), headers, cache: 'no-store' });
+    ? { signal: AbortSignal.timeout(wait), method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+    : { signal: AbortSignal.timeout(wait), headers, cache: 'no-store' });
   return resultOf(response);
 }
 
@@ -224,7 +291,23 @@ function start() {
   let opened = false;
   let minimized = false;
   let tabs = JSON.parse(localStorage.getItem('tr.agentTabs') || '[]');
-  let sent = null; // the last message, until the agent has read it
+  let sent = []; // own messages until they are in the conversation: { text, after, at, command }
+  let queued = []; // texts that wait in the agent's own list
+  let bubbles = ''; // the waiting messages as drawn
+  let tapped = { text: '', at: 0 };
+  let own = []; // own messages of the open conversation, oldest first: { text, at, time, command }
+  const unsent = new Map(); // text that did not reach its conversation, which is no longer open
+  let chain = ''; // names the newest record of the next older page
+  let since = 0; // start of the running turn
+  let retry = null; // the last failed request of the running turn
+  let work = null; // what the agent's screen says: { line, question, choices }
+  let lookedAt = 0;
+  let grewAt = 0;
+  let asked = ''; // the question as drawn
+  let choices = null; // what the open conversation's agent offers: { key, reply }
+  let suggested = []; // commands under the text box
+  let active = 0;
+  let sheets = 0;
   let about = null; // model, effort and context of the open conversation
   let agents = []; // that the open conversation started and that still run
   let agentsAt = 0;
@@ -246,9 +329,9 @@ function start() {
   const hostOf = (key) => key.split('@')[1] || '';
   const place = ({ host, cwd }) => (host ? `${new URL(host).hostname.split('.')[0]}: ` : '') + shortFolder(cwd);
   /** Calls a session route on the computer that has the session. */
-  const api = (key, part, body) => {
+  const api = (key, part, body, wait) => {
     const [id, host = ''] = key.split('@');
-    return request(`/api/agents/sessions/${encodeURIComponent(id)}/${part}`, body, host);
+    return request(`/api/agents/sessions/${encodeURIComponent(id)}/${part}`, body, host, wait);
   };
 
   function say(text) {
@@ -448,9 +531,11 @@ function start() {
     $('composer').hidden = !(found?.terminal || away) || found.agent !== 'claude' || Boolean(attached) || Boolean(viewed);
     $('chatStatus').textContent = found ? STATUS[found.status] || '' : '';
     $('chatStatus').className = found?.status || '';
-    const hint = found?.status !== 'waiting' ? (away ? 'Goes to the open window on the computer, together with anything already typed there.' : '') : 'The agent is asking a question. Open Terminal to answer it.';
+    const hint = found?.status === 'waiting' && work?.choices?.length ? '' : found?.status !== 'waiting' ? (away ? 'Goes to the open window on the computer, together with anything already typed there.' : '') : 'The agent is asking a question. Open Terminal to answer it.';
     if ($('askHint').textContent !== hint) $('askHint').textContent = hint;
-    $('model').textContent = detail(about || viewed || found || {});
+    const known = { ...(viewed || found), ...about };
+    $('model').textContent = detail(known);
+    $('controlsText').textContent = detail({ model: known.model, effort: known.effort }) || 'Agent settings';
     drawAgents();
     $('info').hidden = !current || (!$('model').textContent && $('agents').hidden);
   }
@@ -546,7 +631,9 @@ function start() {
   function fresh(messages) {
     const added = messages.filter((message) => !shown.has(nameOf(message)));
     added.forEach((message) => shown.add(nameOf(message)));
-    return mergeTools(added).map((message) => messageView(message, showTools));
+    const clean = tidy(added).filter(({ role }) => role !== 'retry');
+    if (!viewed) own = [...own, ...clean.filter(({ role, text }) => role === 'user' && text)].sort((x, y) => x.at - y.at);
+    return mergeTools(clean).map((message) => messageView(message, showTools));
   }
 
   /** The query part that names the open agent. */
@@ -569,6 +656,113 @@ function start() {
     }
   }
 
+  /** Changes the end of the chat and stays there when it was there. */
+  function atEnd(change) {
+    const scroll = $('scroll');
+    const stay = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+    change();
+    if (stay) scroll.scrollTop = scroll.scrollHeight;
+  }
+
+  /** Takes over what the newest page says about the running turn. */
+  function learn(page) {
+    about = { ...(page.model && { model: page.model }), ...(page.effort && { effort: page.effort }), ...(page.context && { context: page.context, window: page.window }), ...changed(page.messages) };
+    queued = Array.isArray(page.queue) ? page.queue : [];
+    since = turnStart(page.messages);
+    retry = page.messages.at(-1)?.role === 'retry' ? page.messages.at(-1) : null;
+    grewAt = Date.now();
+    const arrived = tidy(page.messages).filter(({ role }) => role === 'user');
+    sent = sent.filter((item) => !arrived.some(({ text, time }) => same(text.trim(), item.text) && Date.parse(time) >= item.after));
+    drawTitle();
+  }
+
+  /** The line under the chat while the agent works, and the messages that it has not read yet. */
+  function drawWork() {
+    const status = session()?.status || 'closed';
+    const busy = status === 'busy' && !viewed && !attached;
+    // A message that never shows up was taken by something else, such as a command that leaves no trace.
+    const lost = status === 'busy' || status === 'waiting' ? [] : sent.filter(({ at }) => Date.now() - at > 10000);
+    if (lost.length) {
+      sent = sent.filter((item) => !lost.includes(item));
+      if (lost.some(({ command }) => !command)) $('sendState').textContent = 'The agent did not confirm your message. Look at the terminal.';
+    }
+    const texts = [...queued, ...sent.map(({ text }) => text).filter((text) => !queued.some((other) => same(other.trim(), text)))];
+    const list = JSON.stringify([texts, busy]);
+    const line = work?.line || '';
+    const failing = line.includes('retrying');
+    const problem = failing ? line : retry ? `API Error: ${retry.text}. Trying again, attempt ${retry.attempt} of ${retry.attempts}` : '';
+    const text = problem || (line.includes('\u2026') ? `${line.split('\u2026')[0]}\u2026` : 'Working\u2026');
+    atEnd(() => {
+      $('working').hidden = !busy;
+      $('working').className = problem ? 'error' : '';
+      if ($('workingText').textContent !== text) $('workingText').textContent = text;
+      $('workingTime').textContent = since && !failing ? duration(Date.now() - since) : '';
+      $('waiting').hidden = !texts.length || Boolean(viewed);
+      if (list === bubbles) return;
+      bubbles = list;
+      $('waiting').replaceChildren(...texts.map((value) => {
+        const bubble = element('button', '', value);
+        bubble.type = 'button';
+        bubble.onclick = (event) => {
+          const again = tapped.text === value && Date.now() - tapped.at < 400;
+          tapped = { text: value, at: again ? 0 : Date.now() };
+          // A keyboard or screen reader presses once.
+          if (busy && (again || !event.detail)) sendNow();
+        };
+        return bubble;
+      }), ...(busy ? [element('p', '', 'Waiting. Double tap to send now.')] : []));
+    });
+  }
+
+  /** Claude Code's own keys for this: it leaves what it does and reads the waiting messages. */
+  const sendNow = () => api(current, 'terminal', { input: '\x18\x13' }).catch((error) => { $('sendState').textContent = error.message; });
+
+  /** Reads the agent's words, and its question, from its screen. */
+  async function look() {
+    const mine = generation;
+    const status = session()?.status;
+    if (viewed || (status !== 'busy' && status !== 'waiting')) {
+      if (work) { work = null; drawTitle(); drawQuestion(); }
+      return;
+    }
+    // Reading the screen of another window costs that agent a little, so not while the conversation shows progress.
+    if (Date.now() - lookedAt < 3000 || (status === 'busy' && elsewhere(session()) && Date.now() - grewAt < 5000)) return;
+    lookedAt = Date.now();
+    const reply = await api(current, 'working').catch(() => null);
+    if (mine !== generation || !reply) return;
+    work = { line: String(reply.line || ''), question: String(reply.question || ''), choices: status === 'waiting' && Array.isArray(reply.choices) ? reply.choices : [] };
+    drawTitle();
+    drawQuestion();
+    drawWork();
+  }
+
+  function drawQuestion() {
+    const list = JSON.stringify([work?.question, work?.choices]);
+    $('question').hidden = !work?.choices.length;
+    if (list === asked) return;
+    asked = list;
+    $('question').replaceChildren(element('p', '', work?.question), ...(work?.choices || []).map(({ key: digit, label }) => {
+      const button = element('button', '', label);
+      button.type = 'button';
+      button.onclick = async () => {
+        const key = current;
+        $('question').inert = true;
+        try {
+          // The question may have changed since: a digit must not answer another one.
+          const now = await api(key, 'working');
+          if (JSON.stringify([now.question, now.choices]) === list) await api(key, 'terminal', { input: digit });
+          lookedAt = 0;
+          look();
+        } catch (error) {
+          if (key === current) $('sendState').textContent = error.message;
+        } finally {
+          $('question').inert = false;
+        }
+      };
+      return button;
+    }));
+  }
+
   /** Adds what the agent wrote since the last look. */
   async function follow() {
     const mine = generation;
@@ -583,16 +777,22 @@ function start() {
     if (!page.messages) return;
     // An older host has no such field and sends all messages each time, so it is asked less often.
     size = Number(page.size) || 0;
-    if (page.context) { about = page; drawTitle(); }
-    const scroll = $('scroll');
-    const atEnd = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
-    $('messages').append(...fresh(page.messages));
-    if ($('messages').childElementCount) $('chatState').hidden = true;
-    if (atEnd) scroll.scrollTop = scroll.scrollHeight;
-    if (sent && page.messages.some(({ role, text, time }) => role === 'user' && text.trim() === sent.text && Date.parse(time) >= sent.after)) {
-      sent = null;
-      $('sendState').textContent = '';
-    }
+    learn(page);
+    atEnd(() => {
+      // Messages that the newest page leaves out were taken back by a rewind.
+      const places = page.messages.map(({ at }) => at);
+      if (page.chain) dropFrom(places[0], places);
+      $('messages').append(...fresh(page.messages));
+      if ($('messages').childElementCount) $('chatState').hidden = true;
+    });
+    drawWork();
+  }
+
+  /** Takes messages from this place on off the page, except those in `keep`. */
+  function dropFrom(place, keep = []) {
+    const gone = (at) => at >= place && !keep.includes(at);
+    for (const view of [...$('messages').children]) if (gone(view.from)) view.remove();
+    own = own.filter(({ at }) => !gone(at));
   }
 
   /** Follows the open conversation: twice a second while its agent runs. */
@@ -602,7 +802,9 @@ function start() {
     if (!current || attached || (session()?.agent || 'claude') !== 'claude') return;
     if (!document.hidden && !minimized) {
       if (Date.now() - agentsAt >= 3000) findAgents();
+      look();
       await follow().catch(() => {});
+      if (mine === generation) drawWork();
     }
     if (mine === generation && !attached) watching = setTimeout(watch, !size || (session()?.status || 'closed') === 'closed' ? 3000 : 500);
   }
@@ -614,9 +816,10 @@ function start() {
       const messages = [];
       // Long stretches of tool output hold no messages, so look a few pages further.
       for (let i = 0; i < 5 && !messages.length && (first || before); i++) {
-        const page = await api(current, `messages?before=${before}${who()}`);
+        const page = await api(current, `messages?before=${before}${before && chain ? `&chain=${encodeURIComponent(chain)}` : ''}${who()}`);
         if (mine !== generation) return;
-        if (first && page.context) { about = page; drawTitle(); }
+        if (first) learn(page);
+        chain = page.chain || '';
         messages.push(...page.messages);
         before = page.before;
         first = false;
@@ -648,7 +851,16 @@ function start() {
     before = 0;
     shown = new Set();
     size = 0;
-    sent = null;
+    sent = [];
+    queued = [];
+    own = [];
+    chain = '';
+    since = 0;
+    retry = null;
+    work = null;
+    lookedAt = 0;
+    drawQuestion();
+    drawWork();
     $('sendState').textContent = '';
     $('messages').replaceChildren();
     $('older').hidden = true;
@@ -671,6 +883,10 @@ function start() {
     }
     detach();
     current = location.hash.slice(1);
+    if (unsent.has(current) && !$('message').value) {
+      $('message').value = unsent.get(current);
+      unsent.delete(current);
+    }
     if (current && !tabs.includes(current)) tabs.push(current);
     drawTabs();
     document.body.classList.toggle('open', Boolean(current));
@@ -687,7 +903,8 @@ function start() {
 
   // The phone apps show no window.confirm(), so the page asks by itself.
   /** Runs `run(value)` when confirmed. An error stays in the dialog. */
-  function ask({ title, text = '', action, danger = false, value, run }) {
+  function ask({ title, text = '', action, danger = false, label = 'Title', value, run }) {
+    $('askLabel').textContent = label;
     $('askTitle').textContent = title;
     $('askText').textContent = text;
     $('askState').textContent = '';
@@ -714,34 +931,235 @@ function start() {
   }
   $('askCancel').onclick = () => $('ask').close();
 
+  /** Shows a list. A row is { label, note, danger, run }; its error stays in the sheet, and `run` returns true to keep it open. */
+  function sheet(title, items, { back, note = '' } = {}) {
+    const mine = ++sheets;
+    $('menuTitle').textContent = title;
+    $('menuNote').textContent = note;
+    $('menuBack').hidden = !back;
+    $('menuBack').onclick = back || null;
+    $('menuSearch').hidden = items.length <= 10;
+    $('menuSearch').value = '';
+    const views = items.map(({ label, note: about, danger, run }) => {
+      const button = element('button', `choice${danger ? ' danger' : ''}`);
+      button.type = 'button';
+      button.append(element('strong', '', label), ...(about ? [element('span', '', about)] : []));
+      button.onclick = async () => {
+        $('menuNote').textContent = '';
+        $('menuItems').inert = true;
+        try {
+          if (!await run() && mine === sheets) $('menu').close();
+        } catch (error) {
+          if (mine === sheets) $('menuNote').textContent = error.message;
+        } finally {
+          $('menuItems').inert = false;
+        }
+      };
+      return button;
+    });
+    $('menuSearch').oninput = () => {
+      const wanted = $('menuSearch').value.trim().toLowerCase();
+      for (const view of views) view.hidden = !view.textContent.toLowerCase().includes(wanted);
+    };
+    $('menuItems').inert = false;
+    $('menuItems').replaceChildren(...views);
+    $('menuItems').scrollTop = 0;
+    // The keyboard of a phone would cover the sheet.
+    $('message').blur();
+    if (!$('menu').open) $('menu').showModal();
+    return true;
+  }
+
+  /** What the agent of this conversation offers. Asking takes about a second, so the reply is kept until something changes. */
+  function offers(key) {
+    if (choices?.key !== key) {
+      const mine = { key, reply: api(key, 'choices', null, 60000) };
+      mine.reply.catch(() => { if (choices === mine) choices = null; });
+      choices = mine;
+    }
+    return choices.reply;
+  }
+
+  /** Sends a message or a command, which waits on the page until it is in the conversation. */
+  async function deliver(key, text) {
+    const command = /^\/[\w:-]+(\s|$)/.test(text);
+    // The computers' clocks differ a little.
+    const mine = { text: text.trim(), after: Date.now() - 60000, at: Date.now(), command };
+    if (key === current) { sent = [...sent, mine]; drawWork(); $('scroll').scrollTop = $('scroll').scrollHeight; }
+    try {
+      // The computer types one thing after the other, which can take longer than a usual request.
+      await api(key, command ? 'command' : 'message', { text: command ? text.trim() : text }, 60000);
+    } catch (error) {
+      sent = sent.filter((item) => item !== mine);
+      drawWork();
+      throw error;
+    }
+  }
+
+  function fillMessage(text) {
+    $('message').value = text;
+    $('message').focus();
+    suggest();
+  }
+
+  /** Model, effort, MCP servers, plugins, skills, settings and profile of the running agent. */
+  async function openControls() {
+    const key = current;
+    const mine = sheets + 1;
+    sheet('Agent settings', [], { note: 'Loading' });
+    let offer;
+    try {
+      offer = await offers(key);
+    } catch (error) {
+      if (mine === sheets) $('menuNote').textContent = error.message;
+      return;
+    }
+    if (mine !== sheets || !$('menu').open || key !== current) return;
+    const back = openControls;
+    const run = async (text) => { await deliver(key, text); choices = null; };
+    const known = { ...session(), ...about };
+    const model = offer.models.find(({ name, value }) => name === known.model || known.model?.toLowerCase().startsWith(value))
+      || offer.models.find(({ efforts }) => efforts?.length);
+    const profiles = catalog.get(hostOf(key))?.profiles || [];
+    const nameOfProfile = (dir) => profiles.find((item) => item.dir === dir)?.name || dir;
+    const on = (list) => `${list.filter((item) => item.on).length} of ${list.length} on`;
+    const servers = () => sheet('MCP servers', offer.mcp.map(({ name, on: running }) => ({
+      label: name, note: running ? 'On' : 'Off',
+      run: () => sheet(name, [
+        { label: running ? 'Turn off' : 'Turn on', run: () => run(`/mcp ${running ? 'disable' : 'enable'} ${name}`) },
+        ...(running ? [{ label: 'Connect again', run: () => run(`/mcp reconnect ${name}`) }] : []),
+      ], { back: servers }),
+    })), { back });
+    const plugins = () => sheet('Plugins', offer.plugins.map((item) => ({
+      label: item.id, note: `${item.on ? 'On' : 'Off'}, ${item.scope}`,
+      run: async () => {
+        await api(key, 'plugin', { plugin: item.id, scope: item.scope, on: !item.on }, 60000);
+        item.on = !item.on;
+        return plugins();
+      },
+    })), { back, note: 'Tap one to turn it on or off.' });
+    const settings = () => sheet('Settings', offer.config.map(({ key: name, values }) => ({
+      label: name, note: values.join(', '),
+      run: () => (values.length ? sheet(name, values.map((value) => ({ label: value, run: () => run(`/config ${name}=${value}`) })), { back: settings })
+        : ask({ title: name, label: 'Value', value: '', action: 'Save', run: (value) => run(`/config ${name}=${value}`) })),
+    })), { back });
+    sheet('Agent settings', [
+      { label: 'Model', note: known.model, run: () => sheet('Model', offer.models.map(({ value, name, text }) => ({ label: name, note: text, run: () => run(`/model ${value}`) })), { back, note: 'New conversations start with it too.' }) },
+      { label: 'Effort', note: known.effort, run: () => sheet('Effort', [...(model?.efforts || []), 'auto'].map((value) => ({ label: value, run: () => run(`/effort ${value}`) })), { back, note: 'New conversations start with it too.' }) },
+      { label: 'MCP servers', note: on(offer.mcp), run: servers },
+      { label: 'Plugins', note: on(offer.plugins), run: plugins },
+      { label: 'Skills', note: 'Use one, or turn them on and off', run: () => sheet('Skills', [
+        { label: 'Turn skills on or off', note: 'Opens the list in the terminal', run: async () => { await deliver(key, '/skills'); choices = null; attach(key); } },
+        ...offer.commands.filter(({ builtin }) => !builtin).map(({ name, text }) => ({ label: `/${name}`, note: text, run: () => fillMessage(`/${name} `) })),
+      ], { back }) },
+      { label: 'Settings', note: 'Claude Code\u2019s /config', run: settings },
+      { label: 'Profile', note: nameOfProfile(offer.profile), run: () => sheet('Profile', profiles.filter(({ dir }) => dir !== offer.profile).map(({ name, dir }) => ({
+        label: name,
+        run: () => ask({
+          title: `Go on with the profile ${name}?`, action: 'Switch',
+          text: 'Claude Code ends and starts again with this conversation. Options it was started with are not kept.',
+          run: async () => {
+            if (key === current && agents.some(({ finished }) => !finished)) throw new Error('Subagents are still running. Wait until they are done.');
+            await api(key, 'profile', { profile: dir }, 60000);
+            choices = null;
+          },
+        }),
+      })), { back, note: `Now: ${nameOfProfile(offer.profile)}` }) },
+    ]);
+  }
+  $('controls').onclick = openControls;
+
+  /** Earlier messages, newest first. */
+  function openHistory() {
+    const key = current;
+    const more = before && { label: 'Load older', run: async () => { await loadMessages(false); return openHistory(); } };
+    return sheet('Earlier messages', [...[...own].reverse().map((item) => ({
+      label: item.text, note: when(item.time), run: () => sheet(item.text, [
+        { label: 'Send again', run: () => deliver(key, item.text) },
+        { label: 'Put in the message box', run: () => fillMessage(item.text) },
+        ...(item.command ? [] : [{ label: 'Rewind to before this message', run: () => rewind(key, item) }]),
+      ], { back: openHistory }),
+    })), ...(more ? [more] : [])], { note: own.length ? '' : 'No messages yet' });
+  }
+  async function rewind(key, item) {
+    // Claude Code lists messages by how they start, so the computer needs the newer ones to count those that look the same.
+    const target = { text: item.text, newer: own.filter(({ at, command }) => !command && at > item.at).map(({ text }) => text.slice(0, 1000)).slice(-1000) };
+    const { choices: ways } = await api(key, 'rewind', target, 30000);
+    return sheet('Rewind to before this message', ways.map((choice) => ({
+      label: choice,
+      run: async () => {
+        await api(key, 'rewind', { ...target, choice }, 30000);
+        if (!/conversation/.test(choice) || key !== current) return;
+        dropFrom(item.at);
+        fillMessage(item.text);
+      },
+    })), { back: openHistory, note: item.text.slice(0, 200) });
+  }
+  $('history').onclick = openHistory;
+
+  /** Commands that fit what is typed. */
+  async function suggest() {
+    const key = current;
+    const typed = () => $('message').value;
+    const draw = (...views) => {
+      $('suggestions').hidden = !views.length;
+      $('suggestions').replaceChildren(...views);
+    };
+    suggested = [];
+    if (!/^\/\S*$/.test(typed())) { draw(); return; }
+    if (choices?.key !== key) draw(element('p', '', 'Loading commands'));
+    let list;
+    try {
+      list = (await offers(key)).commands;
+    } catch (error) {
+      if (key === current && typed().startsWith('/')) draw(element('p', '', error.message));
+      return;
+    }
+    if (key !== current) return;
+    suggested = matching(list, typed());
+    active = 0;
+    draw(...suggested.map(({ name, text, hint }, i) => {
+      const button = element('button', `choice${i ? '' : ' active'}`);
+      button.type = 'button';
+      button.append(element('strong', '', `/${name}${hint ? ` ${hint}` : ''}`), element('span', '', text));
+      button.onclick = () => fillMessage(`/${name} `);
+      return button;
+    }));
+  }
+  $('message').onkeydown = (event) => {
+    if (!suggested.length || event.isComposing) return;
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (step) {
+      $('suggestions').children[active].classList.remove('active');
+      active = (active + step + suggested.length) % suggested.length;
+      $('suggestions').children[active].classList.add('active');
+      $('suggestions').children[active].scrollIntoView({ block: 'nearest' });
+    } else if (event.key === 'Enter' || event.key === 'Tab') $('suggestions').children[active].click();
+    else if (event.key === 'Escape') { suggested = []; $('suggestions').hidden = true; } else return;
+    event.preventDefault();
+  };
+
   function openMenu(key) {
     const found = lookup(key);
     if (!found) return;
     const items = [];
-    if (found.agent === 'claude') items.push(['Rename', () => ask({
+    if (found.agent === 'claude') items.push({ label: 'Rename', run: () => ask({
       title: 'Rename conversation', action: 'Save', value: found.title,
       run: async (title) => { await api(key, 'rename', { title }); refresh(found.host); },
-    })]);
+    }) });
     if (found.terminal) {
-      items.push(['Show on the computer', () => api(key, 'show', {}).catch((error) => ask({ title: error.message, action: 'OK', run: () => {} }))]);
-      items.push(['Stop', () => ask({
+      items.push({ label: 'Show on the computer', run: async () => { await api(key, 'show', {}); } });
+      items.push({ label: 'Stop', danger: true, run: () => ask({
         title: 'Stop this agent?', text: `"${found.title}" ends now. The conversation stays in the list.`, action: 'Stop', danger: true,
         run: async () => { await api(key, 'stop', {}); if (started && key === keyOf(started)) started = null; closeTab(key); refresh(found.host); },
-      }), true]);
+      }) });
     } else if (found.status === 'closed') {
-      items.push(['Delete', () => ask({
+      items.push({ label: 'Delete', danger: true, run: () => ask({
         title: 'Delete this conversation?', text: `"${found.title}" moves to the trash of the computer.`, action: 'Delete', danger: true,
         run: async () => { await api(key, 'delete', {}); closeTab(key); refresh(found.host); },
-      }), true]);
+      }) });
     }
-    $('menuTitle').textContent = found.title;
-    $('menuItems').replaceChildren(...items.map(([label, run, danger]) => {
-      const button = element('button', danger ? 'danger' : '', label);
-      button.type = 'button';
-      button.onclick = () => { $('menu').close(); run(); };
-      return button;
-    }));
-    $('menu').showModal();
+    sheet(found.title, items);
   }
   $('more').onclick = () => openMenu(current);
   $('menu').onclick = (event) => { if (event.target === $('menu')) $('menu').close(); };
@@ -771,7 +1189,7 @@ function start() {
     voice.start();
   };
   // The person corrects the text: more words would overwrite that.
-  $('message').oninput = () => voice.stop();
+  $('message').oninput = () => { voice.stop(); suggest(); };
   $('language').value = localStorage.getItem('tr.voiceLanguage') || (navigator.language.startsWith('vi') ? 'vi-VN' : 'en-US');
   $('language').onchange = () => { localStorage.setItem('tr.voiceLanguage', $('language').value); if (voice.on) { voice.stop(); $('mic').click(); } };
   // A phone in a pocket must not listen.
@@ -929,17 +1347,17 @@ function start() {
       }
       $('sendState').textContent = '';
       const text = withFiles(typed, attached.map(({ path }) => path));
-      const busy = session()?.status === 'busy';
-      // The computers' clocks differ a little.
-      const mine = { text: text.trim(), after: Date.now() - 60000 };
-      sent = mine;
-      await api(id, 'message', { text });
-      if ($('message').value === typed) $('message').value = '';
+      // It moves to the chat at once and comes back when it could not be sent.
+      if (id === current && $('message').value === typed) { $('message').value = ''; suggest(); }
+      try {
+        await deliver(id, text);
+      } catch (error) {
+        if (id === current) $('message').value = [typed, $('message').value].filter(Boolean).join('\n');
+        else unsent.set(id, typed);
+        throw error;
+      }
       dropFiles(attached);
-      // It is cleared when the message already came back.
-      if (busy && sent === mine) $('sendState').textContent = 'Sent. The agent reads it at its next step.';
     } catch (error) {
-      sent = null;
       $('sendState').textContent = error.message;
     } finally {
       button.disabled = false;

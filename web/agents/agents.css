@@ -147,15 +147,42 @@ input, select, textarea { min-height: 44px; padding: 0 12px; border: 1px solid v
 details.meta summary { padding: 12px 0; overflow-wrap: anywhere; cursor: pointer; touch-action: manipulation; }
 details.meta p { margin-top: 8px; color: var(--ink); font-weight: 500; }
 details.meta pre { max-height: 240px; margin: 4px 0 0; padding: 12px; overflow: auto; border-radius: 6px; background: var(--raised); color: var(--ink); font: 14px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.message.error .rich { color: var(--danger); }
+.message.output { padding-left: 12px; border-left: 1px solid var(--line-strong); color: var(--faint); font-size: 14px; }
+#working { display: flex; align-items: baseline; gap: 8px; max-width: 720px; margin: 16px auto 0; color: var(--accent-ink); overflow-wrap: anywhere; }
+#working.error { color: var(--danger); }
+#workingTime { color: var(--faint); font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.star { flex: none; animation: star 1.2s ease-in-out infinite alternate; }
+@keyframes star { from { opacity: 0.4; transform: scale(0.7) rotate(0); } to { opacity: 1; transform: scale(1.1) rotate(60deg); } }
+@media (prefers-reduced-motion: reduce) { .star { animation: none; } }
+#waiting { display: grid; gap: 8px; justify-items: end; max-width: 720px; margin: 16px auto 0; }
+#waiting button { max-width: 88%; padding: 8px 12px; border: 1px dashed var(--faint); border-radius: 14px; background: none; font-weight: 400; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
+#waiting p { color: var(--faint); font-size: 14px; }
 #composer { display: flex; flex: none; flex-wrap: wrap; align-items: end; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--line); }
 #files { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
 .file { display: flex; align-items: center; max-width: 100%; padding-left: 8px; border-radius: var(--radius); background: var(--raised); font-size: 14px; }
 .file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file img { flex: none; width: 36px; height: 36px; margin-right: 8px; border-radius: 6px; object-fit: cover; }
 #composer [type='submit'] { margin-left: auto; }
-#message { flex: 1 0 100%; min-width: 0; max-height: 160px; padding: 8px 12px; field-sizing: content; resize: none; }
+#box { position: relative; flex: 1 0 100%; min-width: 0; }
+#message { display: block; width: 100%; max-height: 160px; padding: 8px 12px; field-sizing: content; resize: none; }
+#message:placeholder-shown { padding-right: 48px; }
+#history { position: absolute; top: 0; right: 0; color: var(--faint); }
+#message:not(:placeholder-shown) + #history { display: none; }
+#controls { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 44px; max-width: max-content; padding: 0 12px; font-size: 14px; }
+#controls svg { flex: none; }
+#controlsText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#suggestions { width: 100%; max-height: 240px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+#suggestions p { padding: 12px; color: var(--faint); font-size: 14px; }
+.choice { display: grid; gap: 2px; width: 100%; min-height: 48px; align-content: center; padding: 8px 12px; border: 0; background: none; text-align: left; }
+.choice span { display: -webkit-box; overflow: hidden; color: var(--faint); font-size: 14px; font-weight: 400; line-height: 1.35; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.choice strong { display: -webkit-box; overflow: hidden; font-weight: 500; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.choice.active { background: var(--raised); }
+#question { display: grid; gap: 8px; width: 100%; }
+#question p { max-height: 160px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+#question button { min-height: 44px; padding: 8px 12px; text-align: left; }
 #askHint, #sendState { width: 100%; color: var(--faint); font-size: 14px; }
-#askHint:empty, #sendState:empty, #askState:empty, #askText:empty, #offState:empty { display: none; }
+#askHint:empty, #sendState:empty, #askState:empty, #askText:empty, #offState:empty, #menuNote:empty { display: none; }
 
 /* The terminal */
 #term { display: flex; flex: 1; flex-direction: column; min-height: 0; }
@@ -166,6 +193,7 @@ details.meta pre { max-height: 240px; margin: 4px 0 0; padding: 12px; overflow: 
 
 /* Dialogs */
 dialog { width: min(420px, calc(100% - 32px)); margin: auto; padding: 20px; border: 1px solid var(--line-strong); border-radius: 16px; background: var(--surface); color: var(--ink); }
+dialog:focus { outline: none; }
 dialog::backdrop { background: var(--shade); }
 dialog h2 { overflow-wrap: anywhere; }
 dialog p { margin-top: 8px; color: var(--faint); overflow-wrap: anywhere; }
@@ -175,9 +203,15 @@ dialog textarea { padding: 8px 12px; }
 dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; padding: 0; }
 #askState, #offState { color: var(--danger); }
 #menu { padding: 8px; }
-#menu h2 { padding: 8px 12px; overflow: hidden; color: var(--faint); font-size: 14px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-#menu button { display: block; width: 100%; min-height: 48px; padding: 0 12px; border: 0; background: none; text-align: left; }
-#menu button:hover { background: var(--raised); }
+#menu[open] { display: flex; flex-direction: column; max-height: min(640px, 85dvh); }
+#menu header { min-height: 44px; padding: 0; }
+#menu h2 { flex: 1; min-width: 0; padding: 8px 12px; overflow: hidden; color: var(--faint); font-size: 14px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+#menu > :not(#menuItems) { flex: none; }
+#menuNote { margin: 0; padding: 0 12px 8px; font-size: 14px; }
+#menuSearch { margin: 0 4px 8px; width: calc(100% - 8px); }
+#menuItems { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+#menuItems[inert] { opacity: 0.55; }
+#menu .choice:hover { background: var(--raised); }
 
 @media (min-width: 761px) {
   #keys { display: flex; flex-wrap: wrap; }

@@ -23,6 +23,8 @@
 #define MAX_AGENTS 32
 #define MAX_TOOL_MESSAGES 50
 #define AGENT_QUIET_S (30 * 60)
+#define MAX_QUEUE 32
+#define MAX_WAITING 2048
 
 typedef struct {
     char dir[NAME_MAX + 1];
@@ -34,6 +36,7 @@ typedef struct {
     time_t started;
     const char *status;
     char name[256];
+    bool shell; /* idle, with a command in the background */
 } live_t;
 
 typedef struct {
@@ -205,6 +208,7 @@ static int find_live(const char *home, live_t *out) {
                 copy_text(out[count].name, sizeof(out->name), tr_jv_str(tr_jv_get(v, "name"), folder ? folder + 1 : cwd));
                 /* "waiting" = it asks something, "idle" = its turn is over, "shell" = over, with a command in the background. An unknown state counts as asking, so nothing is typed. */
                 const char *status = tr_jv_str(tr_jv_get(v, "status"), "");
+                out[count].shell = !strcmp(status, "shell");
                 out[count++].status = !strcmp(status, "busy") ? "busy" : !strcmp(status, "idle") || !strcmp(status, "shell") ? "idle" : "waiting";
             }
             tr_json_free(v);
@@ -226,6 +230,14 @@ pid_t tr_agents_live(const char *home, const char *id, const char **status) {
     }
     free(live);
     return pid;
+}
+
+bool tr_agents_has_shell(const char *home, const char *id) {
+    live_t *live = malloc(sizeof(*live) * MAX_LIVE);
+    bool found = false;
+    for (int i = 0, n = live ? find_live(home, live) : 0; i < n; ++i) found = found || (live[i].shell && !strcmp(live[i].id, id));
+    free(live);
+    return found;
 }
 
 bool tr_agents_live_name(const char *home, const char *id, char *out, size_t cap) {
@@ -516,7 +528,15 @@ static const tr_jv_t *content_of(const tr_jv_t *v) {
     if (block_is(queued, "queued_command"))
         return strcmp(tr_jv_str(tr_jv_get(queued, "commandMode"), ""), "prompt") || tr_jv_bool(tr_jv_get(queued, "isMeta"), false)
                    ? NULL : tr_jv_get(queued, "prompt");
+    if (block_is(v, "system")) return tr_jv_get(v, "content");
     return tr_jv_get(tr_jv_get(v, "message"), "content");
+}
+
+/* What Claude Code notes about its own work: the end of a turn, a failed request or the answer of a command. */
+static bool is_notice(const tr_jv_t *v) {
+    const char *kind = tr_jv_str(tr_jv_get(v, "subtype"), "");
+    return block_is(v, "system") && !tr_jv_bool(tr_jv_get(v, "isSidechain"), false) &&
+           (!strcmp(kind, "turn_duration") || !strcmp(kind, "api_error") || !strcmp(kind, "local_command"));
 }
 
 /* A record that a reader would see: typed or answered text, or a tool call. */
@@ -545,7 +565,12 @@ static void append(char *out, size_t *used, const char *text) {
 static void write_message(tr_jb_t *jb, const tr_jv_t *v, uint64_t at, char *text) {
     const tr_jv_t *content = content_of(v);
     size_t used = 0, blocks = tr_jv_is_arr(content) ? tr_jv_len(content) : 0;
-    if (tr_jv_is_str(content)) append(text, &used, tr_jv_str(content, ""));
+    const char *kind = block_is(v, "system") ? tr_jv_str(tr_jv_get(v, "subtype"), "") : "";
+    bool failed = !strcmp(kind, "api_error"), done = !strcmp(kind, "turn_duration");
+    if (failed) {
+        const tr_jv_t *error = tr_jv_get(v, "error");
+        append(text, &used, tr_jv_str(tr_jv_get(error, "formatted"), tr_jv_str(tr_jv_get(error, "message"), "API Error")));
+    } else if (tr_jv_is_str(content)) append(text, &used, tr_jv_str(content, ""));
     for (size_t i = 0; i < blocks; ++i) {
         const tr_jv_t *b = tr_jv_at(content, i);
         if (!block_is(b, "text")) continue;
@@ -553,7 +578,14 @@ static void write_message(tr_jb_t *jb, const tr_jv_t *v, uint64_t at, char *text
         append(text, &used, tr_jv_str(tr_jv_get(b, "text"), ""));
     }
     tr_jb_obj_begin(jb);
-    tr_jb_kv_str(jb, "role", block_is(v, "assistant") ? "assistant" : "user");
+    tr_jb_kv_str(jb, "role", failed ? "retry" : done ? "done" : block_is(v, "assistant") ? "assistant" : "user");
+    if (done) tr_jb_kv_int(jb, "ms", tr_jv_i64(tr_jv_get(v, "durationMs"), 0));
+    if (failed) {
+        tr_jb_kv_int(jb, "wait", tr_jv_i64(tr_jv_get(v, "retryInMs"), 0));
+        tr_jb_kv_int(jb, "attempt", tr_jv_i64(tr_jv_get(v, "retryAttempt"), 0));
+        tr_jb_kv_int(jb, "attempts", tr_jv_i64(tr_jv_get(v, "maxRetries"), 0));
+    }
+    if (tr_jv_bool(tr_jv_get(v, "isApiErrorMessage"), false)) tr_jb_kv_bool(jb, "error", true);
     tr_jb_key(jb, "text");
     tr_jb_strn(jb, text, used);
     tr_jb_kv_arr_begin(jb, "tools");
@@ -704,8 +736,68 @@ int tr_agents_write_tools(tr_jb_t *jb, const char *home, const char *id, const c
     return 200;
 }
 
-int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, const char *agent, uint64_t before, uint64_t seen) {
-    if (!tr_agents_valid_id(id) || !valid_agent(agent)) return 400;
+/* The messages that wait for the agent: Claude Code notes each one it takes in and each one it hands over. */
+static void write_queue(tr_jb_t *jb, const char *buf, size_t len) {
+    char *waiting[MAX_QUEUE];
+    size_t n = 0;
+    for (const char *p = buf, *end = buf + len, *eol; (p = memmem(p, (size_t)(end - p), "{\"type\":\"queue-operation\"", 25)); p = eol) {
+        eol = memchr(p, '\n', (size_t)(end - p));
+        if (!eol) eol = end;
+        if (p != buf && p[-1] != '\n') continue;
+        tr_jv_t *v = tr_json_parse(p, (size_t)(eol - p));
+        const char *what = tr_jv_str(tr_jv_get(v, "operation"), ""), *text = tr_jv_str(tr_jv_get(v, "content"), "");
+        size_t i = 0;
+        if (!strcmp(what, "enqueue")) {
+            char *copy = n < MAX_QUEUE ? malloc(MAX_WAITING) : NULL;
+            if (copy) {
+                copy_text(copy, MAX_WAITING, text);
+                waiting[n++] = copy;
+            }
+        } else if (n) {
+            while (text[0] && i < n && (!waiting[i][0] || strncmp(waiting[i], text, strlen(waiting[i])))) ++i;
+            if (i < n) {
+                free(waiting[i]);
+                memmove(waiting + i, waiting + i + 1, (--n - i) * sizeof(*waiting));
+            }
+        }
+        tr_json_free(v);
+    }
+    tr_jb_kv_arr_begin(jb, "queue");
+    for (size_t i = 0; i < n; ++i) {
+        /* Its own notices wait there too. */
+        if (waiting[i][0] && strncmp(waiting[i], "<task-notification>", 19)) tr_jb_str(jb, waiting[i]);
+        free(waiting[i]);
+    }
+    tr_jb_arr_end(jb);
+}
+
+/* Whether a rewind took this record away. Records name the one before them; after a rewind the next one names an
+ * older one, and those between are no longer part of the conversation. `want` is the record named last. Answers and
+ * results of tools that ran side by side skip records too: "~" in front of `want` says that those between count. */
+static bool rewound(const tr_jv_t *v, char want[ID_LEN + 2], bool *checked, const char *buf, size_t start) {
+    const char *uuid = tr_jv_str(tr_jv_get(v, "uuid"), "");
+    if (!tr_agents_valid_id(uuid) || tr_jv_bool(tr_jv_get(v, "isSidechain"), false)) return false;
+    if (!want[0] || !strcmp(want + (want[0] == '~'), uuid)) {
+        bool aside = block_is(v, "assistant") || block_is(tr_jv_at(content_of(v), 0), "tool_result");
+        const char *parent = tr_jv_str(tr_jv_get(v, "parentUuid"), "");
+        snprintf(want, ID_LEN + 2, "%s%s", aside && tr_agents_valid_id(parent) ? "~" : "", tr_agents_valid_id(parent) ? parent : "-");
+        *checked = false;
+        return false;
+    }
+    if (want[0] == '-' || want[0] == '~') return false;
+    if (!*checked) {
+        char needle[64];
+        int n = snprintf(needle, sizeof(needle), "\"uuid\":\"%s\"", want);
+        *checked = memmem(buf, start, needle, (size_t)n) != NULL;
+        /* Without the older record there is no telling, so everything shows. */
+        if (!*checked) snprintf(want, ID_LEN + 1, "-");
+    }
+    return *checked;
+}
+
+int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, const char *agent, uint64_t before, uint64_t seen,
+                             const char *chain) {
+    if (!tr_agents_valid_id(id) || !valid_agent(agent) || (chain[0] && strcmp(chain, "-") && !tr_agents_valid_id(chain + (chain[0] == '~')))) return 400;
     struct stat st;
     int fd = open_messages(home, id, agent, &st);
     if (fd < 0) return 404;
@@ -724,6 +816,10 @@ int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, cons
     tr_jv_t *found[PAGE_MESSAGES];
     uint64_t at[PAGE_MESSAGES];
     int n = 0;
+    char want[ID_LEN + 2];
+    bool checked = false;
+    /* An older page goes on with the chain of the newer one. */
+    snprintf(want, sizeof(want), "%s", agent[0] || (before && !chain[0]) ? "-" : chain);
     uint64_t limit = before && before < size ? before : size;
     uint64_t base = limit > PAGE_WINDOW ? limit - PAGE_WINDOW : 0;
     size_t len = buf && text ? read_at(fd, buf, (size_t)(limit - base), base) : 0, end = len;
@@ -738,7 +834,8 @@ int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, cons
         }
         size_t start = nl ? (size_t)(nl - buf) + 1 : 0;
         tr_jv_t *v = tr_json_parse(buf + start, end - start);
-        if (is_message(v, agent[0])) {
+        bool gone = rewound(v, want, &checked, buf, start);
+        if (!gone && (is_message(v, agent[0]) || (!agent[0] && is_notice(v)))) {
             at[n] = base + start;
             found[n++] = v;
         } else {
@@ -758,7 +855,9 @@ int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, cons
         write_model(jb, answer, catalog);
         tr_json_free(answer);
         tr_json_free(catalog);
+        if (!agent[0] && strcmp(status, "closed")) write_queue(jb, buf, len);
     }
+    tr_jb_kv_str(jb, "chain", want);
     tr_jb_kv_uint(jb, "before", base + end);
     tr_jb_obj_end(jb);
     free(buf);

@@ -51,14 +51,14 @@ static tr_jv_t *take(tr_jb_t *jb) {
 static tr_jv_t *messages(const char *id, uint64_t before) {
     tr_jb_t jb;
     tr_jb_init(&jb, 256);
-    assert(tr_agents_write_messages(&jb, home, id, "", before, 0) == 200);
+    assert(tr_agents_write_messages(&jb, home, id, "", before, 0, "") == 200);
     return take(&jb);
 }
 
 static int status_of(const char *id) {
     tr_jb_t jb;
     tr_jb_init(&jb, 256);
-    int r = tr_agents_write_messages(&jb, home, id, "", 0, 0);
+    int r = tr_agents_write_messages(&jb, home, id, "", 0, 0, "");
     tr_jb_free(&jb);
     return r;
 }
@@ -283,7 +283,7 @@ static void test_details(void) {
     const struct { const char *agent; int status; } reads[] = {{"a1", 200}, {"a3", 404}, {"a9", 404}, {"../a1", 400}, {"a1.jsonl", 400}};
     for (size_t i = 0; i < sizeof(reads) / sizeof(*reads); ++i) {
         tr_jb_init(&jb, 256);
-        assert(tr_agents_write_messages(&jb, home, D, reads[i].agent, 0, 0) == reads[i].status);
+        assert(tr_agents_write_messages(&jb, home, D, reads[i].agent, 0, 0, "") == reads[i].status);
         if (reads[i].status == 200) {
             v = take(&jb);
             assert(!strcmp(field(tr_jv_at(tr_jv_get(v, "messages"), 0), "text"), "work"));
@@ -292,6 +292,108 @@ static void test_details(void) {
     }
     snprintf(json, sizeof(json), "rm -rf '%s' '%s'", at(".claude/projects/p/" D), at(".claude/projects/p/" D ".jsonl"));
     assert(system(json) == 0);
+}
+
+#define N "abababab-0000-4000-8000-000000000007"
+#define R "12121212-0000-4000-8000-00000000000"
+#define SAID(uuid, parent, text) "{\"type\":\"user\",\"uuid\":\"" R uuid "\",\"parentUuid\":" parent ",\"message\":{\"content\":\"" text "\"}}\n"
+#define QUEUE(what, text) "{\"type\":\"queue-operation\",\"operation\":\"" what "\"" text "}\n"
+
+/* Turn ends, retries and errors, waiting messages, and what a rewind took away. */
+static void test_notices(void) {
+    put(".claude/projects/p/" N ".jsonl",
+        SAID("1", "null", "first")
+        "{\"type\":\"system\",\"subtype\":\"api_error\",\"uuid\":\"" R "2\",\"parentUuid\":\"" R "1\",\"retryInMs\":566.5,"
+        "\"retryAttempt\":1,\"maxRetries\":10,\"error\":{\"formatted\":\"Connection dropped\"}}\n"
+        "{\"type\":\"assistant\",\"uuid\":\"" R "3\",\"parentUuid\":\"" R "2\",\"isApiErrorMessage\":true,\"message\":{\"model\":"
+        "\"<synthetic>\",\"content\":[{\"type\":\"text\",\"text\":\"API Error: no\"}]}}\n"
+        "{\"type\":\"system\",\"subtype\":\"turn_duration\",\"uuid\":\"" R "4\",\"parentUuid\":\"" R "3\",\"durationMs\":91303}\n"
+        SAID("5", "\"" R "4\"", "taken away")
+        SAID("6", "\"" R "4\"", "kept")
+        QUEUE("enqueue", ",\"content\":\"one\"") QUEUE("enqueue", ",\"content\":\"two\"")
+        QUEUE("enqueue", "") QUEUE("enqueue", ",\"content\":\"<task-notification>x\"") QUEUE("dequeue", "")
+        QUEUE("enqueue", ",\"content\":\"three\"") QUEUE("remove", ",\"content\":\"three\""));
+    tr_jv_t *v = messages(N, 0);
+    assert(tr_jv_len(tr_jv_get(v, "queue")) == 0); /* It is closed, so nothing waits. */
+    const tr_jv_t *list = tr_jv_get(v, "messages");
+    assert(tr_jv_len(list) == 5 && !strcmp(field(tr_jv_at(list, 0), "text"), "first") && !strcmp(field(tr_jv_at(list, 4), "text"), "kept"));
+    const tr_jv_t *retry = tr_jv_at(list, 1), *end = tr_jv_at(list, 3);
+    assert(!strcmp(field(retry, "role"), "retry") && !strcmp(field(retry, "text"), "Connection dropped"));
+    assert(tr_jv_i64(tr_jv_get(retry, "attempt"), 0) == 1 && tr_jv_i64(tr_jv_get(retry, "attempts"), 0) == 10);
+    assert(tr_jv_bool(tr_jv_get(tr_jv_at(list, 2), "error"), false) && !tr_jv_bool(tr_jv_get(tr_jv_at(list, 0), "error"), false));
+    assert(!strcmp(field(end, "role"), "done") && tr_jv_i64(tr_jv_get(end, "ms"), 0) == 91303);
+    tr_json_free(v);
+
+    put_live(".claude/sessions/77.json", getpid(), N, "busy");
+    v = messages(N, 0);
+    const tr_jv_t *queue = tr_jv_get(v, "queue");
+    assert(tr_jv_len(queue) == 1 && !strcmp(tr_jv_str(tr_jv_at(queue, 0), ""), "two"));
+    tr_json_free(v);
+    assert(tr_agents_set_plugin(home, "/bin", N, "--all", "user", true) == 400);
+    assert(tr_agents_set_plugin(home, "/bin", N, "a@b", "all", true) == 400);
+    assert(tr_agents_set_plugin(home, "/bin", N, "a;b", "user", true) == 400);
+    assert(tr_agents_term_command(home, N, "no command") == 400 && tr_agents_term_command(home, N, "/a\nb") == 400);
+    assert(tr_agents_term_switch(home, "/bin", N, "../x") == 400);
+    assert(unlink(at(".claude/sessions/77.json")) == 0 && unlink(at(".claude/projects/p/" N ".jsonl")) == 0);
+}
+
+/* Tools that ran side by side skip each other's records, which is no rewind. An older page goes on the same way. */
+static void test_side_by_side(void) {
+    put(".claude/projects/p/" N ".jsonl",
+        SAID("1", "null", "gone") SAID("2", "null", "go")
+        "{\"type\":\"assistant\",\"uuid\":\"" R "3\",\"parentUuid\":\"" R "2\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"both\"}]}}\n"
+        "{\"type\":\"assistant\",\"uuid\":\"" R "4\",\"parentUuid\":\"" R "3\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"second\"}]}}\n"
+        "{\"type\":\"user\",\"uuid\":\"" R "5\",\"parentUuid\":\"" R "3\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"x\"}]}}\n"
+        SAID("6", "\"" R "5\"", "next"));
+    tr_jv_t *v = messages(N, 0);
+    const tr_jv_t *list = tr_jv_get(v, "messages");
+    assert(tr_jv_len(list) == 5 && !strcmp(field(tr_jv_at(list, 3), "text"), "second") && !strcmp(field(v, "chain"), "-"));
+    uint64_t second = (uint64_t)tr_jv_i64(tr_jv_get(tr_jv_at(list, 4), "at"), 0);
+    tr_json_free(v);
+    tr_jb_t jb;
+    tr_jb_init(&jb, 256);
+    assert(tr_agents_write_messages(&jb, home, N, "", second, 0, "~x") == 400);
+    assert(tr_agents_write_messages(&jb, home, N, "", second, 0, "~" R "3") == 200);
+    v = take(&jb);
+    assert(tr_jv_len(tr_jv_get(v, "messages")) == 4);
+    tr_json_free(v);
+    assert(unlink(at(".claude/projects/p/" N ".jsonl")) == 0);
+}
+
+/* The choices of an open dialog, not a numbered list in its text. */
+static void test_question(void) {
+    char path[600], id[37];
+    snprintf(path, sizeof(path), "%s:/usr/bin:/bin", at("fake"));
+    static const char *const dialogs[] = {
+        "Do this?\n 1. Read it\n 2. Delete it\n\n ❯ 1. Yes\n   2. No\n", "Plan\n 1. Read it\n 2. Delete it\n"};
+    for (int i = 0; i < 2; ++i) {
+        char script[400];
+        snprintf(script, sizeof(script), "#!/bin/sh\ncat <<'E'\n▔▔▔▔▔▔▔▔\n%sE\nexec cat\n", dialogs[i]);
+        put("fake/claude", script);
+        assert(chmod(at("fake/claude"), 0700) == 0);
+        assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, home, id) == 200);
+        put_live(".claude/sessions/78.json", getpid(), id, "waiting");
+        tr_jv_t *v = NULL;
+        for (int tries = 0; tries < 50; ++tries) {
+            tr_jb_t jb;
+            tr_jb_init(&jb, 256);
+            assert(tr_agents_term_screen(&jb, home, id) == 200);
+            v = take(&jb);
+            bool ready = strstr(field(v, "screen"), i ? "Delete" : "No") != NULL;
+            tr_json_free(v);
+            if (ready) break;
+            usleep(50000);
+        }
+        tr_jb_t jb;
+        tr_jb_init(&jb, 256);
+        assert(tr_agents_term_working(&jb, home, id) == 200);
+        v = take(&jb);
+        const tr_jv_t *list = tr_jv_get(v, "choices");
+        assert(tr_jv_len(list) == (i ? 0 : 2));
+        assert(i || (!strcmp(field(tr_jv_at(list, 0), "label"), "Yes") && strstr(field(v, "question"), "2. Delete it")));
+        tr_json_free(v);
+        assert(tr_agents_term_stop(id) == 200 && unlink(at(".claude/sessions/78.json")) == 0);
+    }
 }
 
 static void test_terminal(void) {
@@ -572,7 +674,7 @@ int main(int argc, char **argv) {
     assert(!strcmp(field(typed, "text"), "typed") && !strcmp(field(typed, "role"), "user"));
     tr_jb_t same;
     tr_jb_init(&same, 256);
-    assert(tr_agents_write_messages(&same, home, B, "", 0, (uint64_t)tr_jv_i64(tr_jv_get(v, "size"), 0)) == 200);
+    assert(tr_agents_write_messages(&same, home, B, "", 0, (uint64_t)tr_jv_i64(tr_jv_get(v, "size"), 0), "") == 200);
     tr_jv_t *nothing = take(&same);
     assert(!tr_jv_get(nothing, "messages") && !strcmp(field(nothing, "status"), "closed"));
     tr_json_free(nothing);
@@ -635,7 +737,10 @@ int main(int argc, char **argv) {
     assert(!strcmp(field(session(v, B), "title"), "Ti\xe1\xba\xbfng \"Vi\xe1\xbb\x87t\""));
     tr_json_free(v);
 
+    test_notices();
+    test_side_by_side();
     test_terminal();
+    test_question();
     test_ask(argv[0]);
     put("fake/gio", "#!/bin/sh\n[ \"$1 $2\" = 'trash --' ] && mv \"$3\" \"$HOME/trash/\"\n");
     assert(chmod(at("fake/gio"), 0700) == 0 && mkdir(at("trash"), 0700) == 0 && mkdir(at(".claude/projects/p/" WIDE), 0700) == 0);

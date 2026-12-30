@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { detail, withFiles, groupSessions, mergeTools, messageView, keyOf, parseHosts, cleanReply, markdown } from '../web/agents/agents.js';
+import { duration, tidy, changed, turnStart, matching, detail, withFiles, groupSessions, mergeTools, messageView, keyOf, parseHosts, cleanReply, markdown } from '../web/agents/agents.js';
 
 const now = new Date(2026, 0, 10, 12).getTime();
 const at = (days) => now / 1000 - days * 86400;
@@ -113,4 +113,34 @@ test('drops ids and agents another computer must not put into request paths', ()
     [good, { id: 'x@/api/update/install?', agent: 'codex' }, { ...good, agent: 'constructor' }, { ...good, title: 5 }, { ...good, cwd: null }], 'https://a');
   assert.deepEqual(reply.agents, ['claude']);
   assert.deepEqual(reply.sessions, [{ ...good, host: 'https://a' }]);
+});
+
+const command = (name, args) => ({ role: 'user', time: '2026-01-10T10:00:00Z', text: `<command-name>/${name}</command-name>\n <command-message>${name}</command-message>\n <command-args>${args}</command-args>` });
+const output = (text) => ({ role: 'user', text: `<local-command-stdout>${text}</local-command-stdout>` });
+
+test('commands read as typed and their answers as plain text', () => {
+  const list = tidy([command('effort', 'high'), output('\x1b[1mSet\x1b[22m it'), output(''), { role: 'user', text: '<local-command-caveat>x</local-command-caveat>' }, { role: 'user', text: 'say <command-name>' }, { role: 'user', text: '[Request interrupted by user for tool use]' }]);
+  assert.deepEqual(list.map(({ role, text }) => [role, text]), [['user', '/effort high'], ['output', 'Set it'], ['user', 'say <command-name>'], ['output', 'Interrupted']]);
+});
+
+test('a chosen model counts until the agent answers', () => {
+  const set = [output('Set model to Haiku 5.5 and saved as your default for new sessions'), output('Set effort level to high (saved as your default for new sessions): x')];
+  assert.deepEqual(changed(set), { model: 'Haiku 5.5', effort: 'high' });
+  assert.deepEqual(changed([...set, { role: 'assistant', text: 'x', error: true }]), { model: 'Haiku 5.5', effort: 'high' });
+  assert.deepEqual(changed([...set, { role: 'assistant', text: 'x' }]), {});
+});
+
+test('a turn starts with the first own message after the last end', () => {
+  const said = (time) => ({ role: 'user', text: 'x', time });
+  assert.equal(turnStart([said('2026-01-10T09:00:00Z'), { role: 'done', ms: 1 }, command('effort', 'high'), said('2026-01-10T10:01:00Z'), said('2026-01-10T10:02:00Z')]), Date.parse('2026-01-10T10:01:00Z'));
+  assert.equal(turnStart([said('2026-01-10T09:00:00Z'), { role: 'done', ms: 1 }]), 0);
+  assert.deepEqual([4400, 91303, 7500000].map(duration), ['4s', '1m 31s', '2h 5m']);
+});
+
+test('commands that start with the typed letters come first', () => {
+  const list = [{ name: 'remodel' }, { name: 'model' }, { name: 'mcp' }];
+  assert.deepEqual(matching(list, '/mod').map(({ name }) => name), ['model', 'remodel']);
+  assert.equal(matching(list, '/').length, 3);
+  assert.deepEqual(matching(list, '/model x'), []);
+  assert.deepEqual(matching(list, 'mod'), []);
 });
