@@ -48,6 +48,9 @@ final class AiWatch {
         void changed(String origin);
 
         void failed();
+
+        /** Agent questions are followed from now on, so notifications must be allowed. */
+        void asksStarted();
     }
 
     private final Activity activity;
@@ -81,7 +84,8 @@ final class AiWatch {
     void close() {
         pause();
         pool.shutdownNow();
-        activity.getSystemService(NotificationManager.class).cancelAll();
+        NotificationManager notifications = activity.getSystemService(NotificationManager.class);
+        for (String origin : prompts.keySet()) notifications.cancel(origin, 0);
     }
 
     /** Reads at once, for a screen that has just appeared. */
@@ -103,10 +107,10 @@ final class AiWatch {
             saved.add(origin);
             if (!busy.add(origin)) continue;
             pool.execute(() -> {
-                Reply reply = call(origin, null);
+                Reply reply = call(refused, origin, "/api/ai", null, 2000);
                 main.post(() -> {
                     busy.remove(origin);
-                    if (Ai.polls(resumed, screen.inSession())) show(computer, Ai.prompt(reply.state));
+                    if (Ai.polls(resumed, screen.inSession())) show(computer, Ai.prompt(map(reply.json)));
                 });
             });
         }
@@ -125,32 +129,33 @@ final class AiWatch {
         }
         show(computer, null);
         pool.execute(() -> {
-            Reply reply = call(origin, body);
+            Reply reply = call(refused, origin, "/api/ai", body, 2000);
             main.post(() -> {
                 // 404: it was answered elsewhere or ran out, so there is nothing to retry.
-                if (reply.status == 200) show(computer, Ai.prompt(reply.state));
+                if (reply.status == 200) show(computer, Ai.prompt(map(reply.json)));
                 else if (reply.status != 404) screen.failed();
                 now();
             });
         });
     }
 
-    private static final class Reply {
+    static final class Reply {
+        /** 0 without an answer. */
         int status;
-        Map<String, Object> state;
+        JSONObject json;
     }
 
     /** `body` null reads; else it is posted. No redirects, so the cookie stays with its host. */
-    private Reply call(String origin, String body) {
+    static Reply call(Ai.Refused refused, String origin, String path, String body, int patience) {
         Reply reply = new Reply();
-        String url = origin + "/api/ai";
+        String url = origin + path;
         String cookie = CookieManager.getInstance().getCookie(url);
         if (body == null && !refused.may(origin, cookie, SystemClock.elapsedRealtime())) return reply;
         HttpURLConnection connection = null;
         try {
             connection = (HttpURLConnection) new URL(url).openConnection();
             connection.setConnectTimeout(2000);
-            connection.setReadTimeout(2000);
+            connection.setReadTimeout(patience);
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
             connection.setRequestProperty("X-TailRemote", "1");
@@ -165,10 +170,11 @@ final class AiWatch {
                 }
             }
             reply.status = connection.getResponseCode();
-            refused.answered(origin, cookie, reply.status, SystemClock.elapsedRealtime());
+            // An answered question gives 404 too, which says nothing about the computer.
+            if (body == null) refused.answered(origin, cookie, reply.status, SystemClock.elapsedRealtime());
             if (reply.status == 200) {
                 try (InputStream in = connection.getInputStream()) {
-                    reply.state = map(new JSONObject(read(in)));
+                    reply.json = new JSONObject(read(in));
                 }
             }
         } catch (IOException | JSONException | RuntimeException e) {
@@ -185,13 +191,14 @@ final class AiWatch {
         long end = SystemClock.elapsedRealtime() + 4000;
         for (int n; (n = in.read(buffer)) > 0; ) {
             out.write(buffer, 0, n);
-            if (out.size() > 65536 || SystemClock.elapsedRealtime() > end) throw new IOException("too much");
+            if (out.size() > 1 << 20 || SystemClock.elapsedRealtime() > end) throw new IOException("too much");
         }
         return new String(out.toByteArray(), StandardCharsets.UTF_8);
     }
 
     /** The two levels that Ai reads. */
     private static Map<String, Object> map(JSONObject object) {
+        if (object == null) return null;
         Map<String, Object> map = new HashMap<>();
         for (Iterator<String> it = object.keys(); it.hasNext(); ) {
             String key = it.next();

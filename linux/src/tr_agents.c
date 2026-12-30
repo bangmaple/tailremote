@@ -28,6 +28,7 @@ typedef struct {
     char id[ID_LEN + 1];
     pid_t pid;
     const char *status;
+    char name[256];
 } live_t;
 
 typedef struct {
@@ -154,6 +155,8 @@ static int open_regular(int dir, const char *name, struct stat *st) {
     return fd;
 }
 
+static void copy_text(char *out, size_t cap, const char *text);
+
 /* The start time tells a running agent from another process that got the same pid. */
 static bool process_matches(int64_t pid, const char *start) {
     char path[64], buf[1024];
@@ -192,9 +195,11 @@ static int find_live(const char *home, live_t *out) {
                                                           tr_jv_str(tr_jv_get(v, "procStart"), ""))) {
                 snprintf(out[count].id, sizeof(out->id), "%s", id);
                 out[count].pid = (pid_t)tr_jv_i64(tr_jv_get(v, "pid"), 0);
-                /* "waiting" = it asks something, "idle" = its turn is over. An unknown state counts as asking, so nothing is typed. */
+                const char *cwd = tr_jv_str(tr_jv_get(v, "cwd"), ""), *folder = strrchr(cwd, '/');
+                copy_text(out[count].name, sizeof(out->name), tr_jv_str(tr_jv_get(v, "name"), folder ? folder + 1 : cwd));
+                /* "waiting" = it asks something, "idle" = its turn is over, "shell" = over, with a command in the background. An unknown state counts as asking, so nothing is typed. */
                 const char *status = tr_jv_str(tr_jv_get(v, "status"), "");
-                out[count++].status = !strcmp(status, "busy") ? "busy" : !strcmp(status, "idle") ? "idle" : "waiting";
+                out[count++].status = !strcmp(status, "busy") ? "busy" : !strcmp(status, "idle") || !strcmp(status, "shell") ? "idle" : "waiting";
             }
             tr_json_free(v);
         }
@@ -215,6 +220,17 @@ pid_t tr_agents_live(const char *home, const char *id, const char **status) {
     }
     free(live);
     return pid;
+}
+
+bool tr_agents_live_name(const char *home, const char *id, char *out, size_t cap) {
+    live_t *live = malloc(sizeof(*live) * MAX_LIVE);
+    bool found = false;
+    for (int i = 0, n = live ? find_live(home, live) : 0; i < n && !found; ++i) {
+        found = !strcmp(live[i].id, id);
+        if (found) snprintf(out, cap, "%s", live[i].name);
+    }
+    free(live);
+    return found;
 }
 
 static int open_project(const char *store, const char *project) {

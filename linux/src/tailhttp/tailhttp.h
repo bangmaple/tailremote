@@ -77,6 +77,8 @@ void tailhttp_pacer_session_started(void);
 void tailhttp_pacer_session_ended(void);
 void tailhttp_pacer_note_congestion(void);
 void tailhttp_pacer_pace(tailhttp_conn_t *conn, size_t bytes, bool check_rdhup);
+/* The client went away, looked at for at most wait_ms. */
+bool tailhttp_closed(tailhttp_conn_t *conn, int wait_ms);
 uint64_t tailhttp_pacer_current_cap_bps(void);
 
 #ifdef __cplusplus

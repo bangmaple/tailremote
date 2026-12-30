@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 @main
 struct TailRemoteApp: App {
@@ -11,6 +12,12 @@ struct TailRemoteApp: App {
 
 /// The iPad menu bar's shortcuts win over the page, so most of them go while a computer is on screen.
 final class Menus: UIResponder, UIApplicationDelegate {
+    /// Here, because an answer from a notification can start the app without its screen.
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        UNUserNotificationCenter.current().delegate = AskWatch.shared
+        return true
+    }
+
     static var inSession = false { didSet { UIMenuSystem.main.setNeedsRebuild() } }
 
     override func buildMenu(with builder: UIMenuBuilder) {
@@ -63,6 +70,7 @@ struct ContentView: View {
     @State private var leaving = false
     @State private var tab = 0
     @StateObject private var ai = AIWatch()
+    @ObservedObject private var asks = AskWatch.shared
     @Environment(\.scenePhase) private var scenePhase
 
     struct Session: Identifiable {
@@ -96,16 +104,34 @@ struct ContentView: View {
             .task(id: scenePhase != .background && !inSession) {
                 if scenePhase != .background && !inSession { await ai.watch() }
             }
-            .onChange(of: front == nil && page == nil && tab == 0) { ai.onDevices = $0 }
+            .onAppear { asks.start() }
+            .onChange(of: scenePhase) {
+                if $0 == .background { asks.background(true) }
+                if $0 == .active {
+                    asks.background(false)
+                    asks.start()
+                }
+            }
+            .onChange(of: front == nil && page == nil && tab == 0) {
+                ai.onDevices = $0
+                asks.onDevices = $0
+                // A computer may have been added, renamed or deleted.
+                asks.start()
+            }
             .onChange(of: page) { if let address = $0 { ai.opened(address) } }
             .onChange(of: front) {
-                if let address = $0 { ai.opened(address) }
+                if let address = $0 {
+                    ai.opened(address)
+                    asks.opened(address)
+                }
                 Menus.inSession = $0 != nil
                 UIApplication.shared.isIdleTimerDisabled = $0 != nil
             }
-            .onChange(of: ai.tapped) { tapped in
-                guard tapped else { return }
-                ai.tapped = false
+            .onChange(of: asks.tapped) { tapped in
+                guard let tapped else { return }
+                asks.tapped = nil
+                // An agent's question is on the Devices screen; the session stays connected behind it.
+                if tapped == .ask { front = nil }
                 if !inSession {
                     page = nil
                     tab = 0
@@ -197,6 +223,7 @@ struct SettingsTab: View {
     let open: (URL) -> Void
     @AppStorage("theme") private var theme = ""
     @AppStorage("lang") private var lang = ""
+    @AppStorage("agentAlerts") private var agentAlerts = true
     @Environment(\.horizontalSizeClass) private var width
     @State private var computers = SavedComputers.load()
     @State private var global = GlobalPrefs.load()
@@ -292,6 +319,11 @@ struct SettingsTab: View {
                 Text("Dark").tag("")
                 Text("Light").tag("light")
             }
+            Toggle(isOn: $agentAlerts) {
+                Text("Agent questions")
+                Text("Notifies you when an agent waits for you, also while the app is in the background. Uses some battery.")
+            }
+            .onChange(of: agentAlerts) { _ in AskWatch.shared.start() }
         }
         .listRowBackground(Color.card)
         Section("About") {
@@ -365,6 +397,7 @@ struct PrefsSection: View {
 
 struct Home: View {
     @ObservedObject var ai: AIWatch
+    @ObservedObject private var asks = AskWatch.shared
     @Binding var problem: String?
     @Environment(\.horizontalSizeClass) private var width
     /// The minimized sessions.
@@ -380,7 +413,8 @@ struct Home: View {
     @State private var newName = ""
 
     /// A computer with a waiting AI shows also when the filter would hide it.
-    private var shown: [Computer] { favoritesOnly ? computers.filter { $0.favorite || ai.requests[$0.id] != nil } : computers }
+    private var order: [String] { ai.requests.values.map(\.id).sorted() + asks.asks.values.joined().map(\.id).sorted() }
+    private var shown: [Computer] { favoritesOnly ? computers.filter { $0.favorite || ai.requests[$0.id] != nil || !(asks.asks[$0.id] ?? []).isEmpty } : computers }
     private var wide: Bool { isPad && width == .regular }
     private func session(_ computer: Computer) -> URL? { connected.first { Address.sameOrigin($0, computer.address) } }
 
@@ -507,7 +541,14 @@ struct Home: View {
         VStack(spacing: 8) {
             card(computer)
             if let request = ai.requests[computer.id] {
-                AIRequestView(request: request) { allow in Task { await ai.answer(computer, request, allow: allow) } }
+                AIRequestView(request: request, order: order) { allow in Task { await ai.answer(computer, request, allow: allow) } }
+            }
+            ForEach(asks.asks[computer.id] ?? []) { ask in
+                AskView(ask: ask, order: order) { body in
+                    Task {
+                        problem = await asks.answer(computer, ask.id, body)
+                    }
+                }
             }
         }
     }

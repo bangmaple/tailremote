@@ -47,12 +47,16 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -61,7 +65,9 @@ import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 public final class MainActivity extends Activity implements AiWatch.Screen {
@@ -97,6 +103,8 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     private AiWatch ai;
     /** The Devices list while it is on screen, for the AI questions. */
     private Grid devices;
+    /** When a question last appeared, moved or went away. */
+    private long shifted;
     private float scale;
     private float mouseX;
     private float mouseY;
@@ -105,6 +113,10 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
 
     @Override
     protected void attachBaseContext(android.content.Context base) {
+        super.attachBaseContext(localized(base));
+    }
+
+    static android.content.Context localized(android.content.Context base) {
         // getPreferences() is not ready yet; this is the file it reads.
         String lang = base.getSharedPreferences("MainActivity", MODE_PRIVATE).getString("lang", "");
         if (!lang.isEmpty()) {
@@ -112,7 +124,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
             config.setLocale(java.util.Locale.forLanguageTag(lang));
             base = base.createConfigurationContext(config);
         }
-        super.attachBaseContext(base);
+        return base;
     }
 
     @Override
@@ -149,11 +161,13 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     protected void onResume() {
         super.onResume();
         ai.resume();
+        AskService.screen(this, this);
     }
 
     @Override
     protected void onPause() {
         ai.pause();
+        AskService.screen(this, null);
         super.onPause();
     }
 
@@ -390,6 +404,8 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         line(list, getString(R.string.app_section), null);
         appChoice(list, R.string.language, "lang", new String[] {getString(R.string.automatic), "English", "Tiếng Việt"}, "", "en", "vi");
         appChoice(list, R.string.theme, "theme", new String[] {getString(R.string.dark), getString(R.string.light)}, "", "light");
+        appChoice(list, R.string.ask_channel, "alerts", new String[] {getString(R.string.on), getString(R.string.off)}, "", "off");
+        line(list, getString(R.string.ask_about), null);
         line(list, getString(R.string.about), null);
         try {
             android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
@@ -577,43 +593,128 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
 
     /** The waiting AI session or question under its computer, with Deny and Allow. */
     private void showPrompt(LinearLayout whole, Computers.Computer computer) {
-        if (whole.getChildCount() > 1) whole.removeViewAt(1);
-        Ai.Prompt prompt = ai.prompt((String) whole.getTag());
-        if (prompt == null) return;
-        TextView text = new TextView(this);
-        text.setText(AiWatch.text(this, prompt));
-        text.setTextColor(INK);
-        text.setTextSize(14);
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setGravity(Gravity.END);
-        long shown = SystemClock.uptimeMillis();
-        for (boolean allow : new boolean[] {false, true}) {
-            Button button = new Button(this, null, android.R.attr.borderlessButtonStyle);
-            button.setAllCaps(false);
-            button.setText(allow ? R.string.allow : R.string.deny);
-            button.setTextColor(INK);
-            button.setBackground(pressable(outlined()));
-            button.setFilterTouchesWhenObscured(true);
-            // Enter alone never answers.
-            button.setOnKeyListener((v, code, event) ->
-                    code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER);
-            button.setOnClickListener(v -> {
-                // The question may have appeared under a finger that meant something else.
-                if (SystemClock.uptimeMillis() - shown > 700) ai.answer(computer, prompt, allow);
-            });
-            LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-2, dp(48));
-            layout.leftMargin = dp(8);
-            buttons.addView(button, layout);
+        shifted = SystemClock.uptimeMillis();
+        Map<Object, View> old = new HashMap<>();
+        for (int i = 1; i < whole.getChildCount(); i++) old.put(whole.getChildAt(i).getTag(), whole.getChildAt(i));
+        while (whole.getChildCount() > 1) whole.removeViewAt(1);
+        String origin = (String) whole.getTag();
+        Ai.Prompt prompt = ai.prompt(origin);
+        if (prompt != null) {
+            LinearLayout box = questionBox(whole, null);
+            box.addView(words(AiWatch.text(this, prompt), INK));
+            LinearLayout buttons = new LinearLayout(this);
+            for (boolean allow : new boolean[] {false, true}) {
+                buttons.addView(answerButton(getString(allow ? R.string.allow : R.string.deny), () -> ai.answer(computer, prompt, allow)));
+            }
+            box.addView(buttons);
         }
+        for (Ask ask : AskService.asks(origin)) {
+            // One that stays keeps what is already chosen.
+            if (old.containsKey(ask.id)) whole.addView(old.get(ask.id));
+            else showAsk(questionBox(whole, ask.id), origin, ask);
+        }
+    }
+
+    /** What an agent session waits for, with its choices. */
+    private void showAsk(LinearLayout box, String origin, Ask ask) {
+        Consumer<String> send = body -> AskService.answer(this, origin, ask.id, body, problem -> {
+            if (problem != 0) toast(getString(problem));
+        });
+        box.addView(words(ask.name, FAINT));
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.addView(answerButton(getString(R.string.deny), () -> send.accept(Ask.verdict(false))));
+        if (ask.questions.isEmpty()) {
+            box.addView(words(ask.tool + "\n" + ask.text, INK));
+            if (ask.cut) box.addView(words(getString(R.string.ask_cut), FAINT));
+            else buttons.addView(answerButton(getString(R.string.allow), () -> send.accept(Ask.verdict(true))));
+        } else if (ask.single()) {
+            Ask.Question question = ask.questions.get(0);
+            box.addView(words(Ask.lines(question.text), INK));
+            for (int i = 0; i < question.labels.size(); i++) {
+                String body = ask.answers(List.of(List.of(i)));
+                box.addView(answerButton(option(question, i), () -> send.accept(body)));
+            }
+        } else {
+            List<List<CompoundButton>> choices = new ArrayList<>();
+            for (Ask.Question question : ask.questions) {
+                box.addView(words(Ask.lines(question.text), INK));
+                LinearLayout group = question.many ? new LinearLayout(this) : new RadioGroup(this);
+                group.setOrientation(LinearLayout.VERTICAL);
+                List<CompoundButton> options = new ArrayList<>();
+                for (int i = 0; i < question.labels.size(); i++) {
+                    CompoundButton choice = question.many ? new CheckBox(this) : new RadioButton(this);
+                    choice.setId(View.generateViewId());
+                    choice.setText(option(question, i));
+                    choice.setTextColor(INK);
+                    choice.setMinHeight(dp(48));
+                    choice.setFilterTouchesWhenObscured(true);
+                    group.addView(choice);
+                    options.add(choice);
+                }
+                box.addView(group);
+                choices.add(options);
+            }
+            buttons.addView(answerButton(getString(R.string.send), () -> {
+                List<List<Integer>> picked = new ArrayList<>();
+                for (List<CompoundButton> options : choices) {
+                    List<Integer> chosen = new ArrayList<>();
+                    for (int i = 0; i < options.size(); i++) if (options.get(i).isChecked()) chosen.add(i);
+                    if (chosen.isEmpty()) {
+                        toast(getString(R.string.ask_all));
+                        return;
+                    }
+                    picked.add(chosen);
+                }
+                send.accept(ask.answers(picked));
+            }));
+        }
+        box.addView(buttons);
+    }
+
+    private static String option(Ask.Question question, int index) {
+        String detail = Ai.clean(question.details.get(index), 300);
+        return Ai.clean(question.labels.get(index), 200) + (detail.isEmpty() ? "" : "\n" + detail);
+    }
+
+    private LinearLayout questionBox(LinearLayout whole, String id) {
         LinearLayout box = new LinearLayout(this);
+        box.setTag(id);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(16), dp(12), dp(12), dp(12));
         box.setBackground(outlined());
-        box.addView(text);
-        box.addView(buttons, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
         layout.topMargin = dp(4);
         whole.addView(box, layout);
+        return box;
+    }
+
+    private TextView words(String text, int color) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextColor(color);
+        view.setTextSize(14);
+        return view;
+    }
+
+    private Button answerButton(String title, Runnable answer) {
+        Button button = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        button.setAllCaps(false);
+        button.setText(title);
+        button.setTextColor(INK);
+        button.setBackground(pressable(outlined()));
+        button.setFilterTouchesWhenObscured(true);
+        // Enter alone never answers.
+        button.setOnKeyListener((v, code, event) ->
+                code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER);
+        button.setOnClickListener(v -> {
+            // The question may have appeared or moved under a finger that meant something else.
+            if (SystemClock.uptimeMillis() - shifted > 700) answer.run();
+        });
+        button.setMinHeight(dp(48));
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-2, -2);
+        layout.setMargins(0, dp(4), dp(8), dp(4));
+        button.setLayoutParams(layout);
+        return button;
     }
 
     @Override
@@ -646,6 +747,11 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     @Override
     public void failed() {
         toast(getString(R.string.answer_failed));
+    }
+
+    @Override
+    public void asksStarted() {
+        if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, AiWatch.ASK_NOTIFY);
     }
 
     @Override
@@ -790,6 +896,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
 
     private void saveComputers(List<Computers.Computer> all) {
         getPreferences(MODE_PRIVATE).edit().putString("computers", Computers.format(all)).remove("address").apply();
+        AskService.start(this);
     }
 
     private void connect(String target) {

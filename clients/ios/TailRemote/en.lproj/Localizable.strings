@@ -67,3 +67,9 @@
 "Minimize" = "Minimize";
 "Connected" = "Connected";
 "Open" = "Open";
+"Agent questions" = "Agent questions";
+"Notifies you when an agent waits for you, also while the app is in the background. Uses some battery." = "Notifies you when an agent waits for you, also while the app is in the background. Uses some battery.";
+"Send" = "Send";
+"Too long to allow from here. Open the terminal." = "Too long to allow from here. Open the terminal.";
+"The answer did not arrive. Try again." = "The answer did not arrive. Try again.";
+"This was answered already. Your answer was not used." = "This was answered already. Your answer was not used.";

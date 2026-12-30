@@ -8,7 +8,7 @@ android {
         applicationId = "io.github.bangmaple.tailremote"
         minSdk = 29
         targetSdk = 36
-        versionCode = 2
+        versionCode = 3
         versionName = "2.5.1"
     }
     compileOptions {
@@ -17,4 +17,8 @@ android {
     }
 }
 
-dependencies { testImplementation("junit:junit:4.13.2") }
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+    // The android.jar of unit tests has only empty JSON classes.
+    testImplementation("org.json:json:20250517")
+}

@@ -134,6 +134,11 @@ void tailhttp_pacer_pace(tailhttp_conn_t *conn, size_t bytes, bool check_rdhup) 
     }
 }
 
+bool tailhttp_closed(tailhttp_conn_t *conn, int wait_ms) {
+    struct pollfd pfd = {.fd = conn->fd, .events = POLLRDHUP};
+    return poll(&pfd, 1, wait_ms) > 0 && (pfd.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL));
+}
+
 static const char *status_text(int status) {
     switch (status) {
     case 100: return "Continue";

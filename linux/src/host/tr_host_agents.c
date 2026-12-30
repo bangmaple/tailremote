@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* A page of another host can read an error only with the CORS headers on it. */
 static void send_problem(tailhttp_conn_t *conn, int status, const char *message, const char *headers) {
@@ -27,6 +28,36 @@ static void send_value(tailhttp_conn_t *conn, tr_jb_t *jb, const char *headers) 
     if (json) tailhttp_send_json(conn, 200, json, len, headers);
     else tailhttp_send_error(conn, 500, "Out of memory", NULL, false);
     free(json);
+}
+
+/* GET asks?wait=<seconds>&seen=<key>: held until something changes, so that a phone need not ask often. */
+static int read_asks(tr_host_t *host, tailhttp_conn_t *conn, tr_jb_t *jb, const tailhttp_req_t *req) {
+    char wait[8] = "", seen[20] = "";
+    tailhttp_query_param(req, "wait", wait, sizeof(wait));
+    tailhttp_query_param(req, "seen", seen, sizeof(seen));
+    int left = 2 * atoi(wait);
+    if (strspn(wait, "0123456789") != strlen(wait) || left > 120) return 400;
+    /* A stopping host waits for its open requests. */
+    while (!tr_agents_write_asks(jb, seen)) {
+        if (left-- <= 0 || atomic_load(&host->update_stop) || !atomic_load(&host->server_agents) || tailhttp_closed(conn, 500)) {
+            tr_agents_write_asks(jb, "");
+            break;
+        }
+    }
+    return 200;
+}
+
+static int answer_ask(const tailhttp_req_t *req, tr_jb_t *jb, const char *id) {
+    tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
+    int status = tr_agents_answer(id, body);
+    if (status == 200) {
+        fprintf(stderr, "[agents] %s %s question %s\n", req->peer_ip,
+                tr_jv_bool(tr_jv_get(body, "allow"), false) ? "allowed" : "refused", id);
+        tr_jb_obj_begin(jb);
+        tr_jb_obj_end(jb);
+    }
+    tr_json_free(body);
+    return status;
 }
 
 /* POST sessions = start or resume; then sessions/<id>/terminal (keys and size), /message, /rename, /delete or /stop. */
@@ -84,7 +115,7 @@ static int change(tr_jb_t *jb, const tailhttp_req_t *req, const char *home, cons
 /* Conversations can hold secrets and a terminal can run any command, so these routes are off by default.
  * Like every switch, a tailnet viewer can turn them on. */
 void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req, const char *cors) {
-    static const char sessions[] = "/api/agents/sessions/";
+    static const char sessions[] = "/api/agents/sessions/", ask[] = "/api/agents/asks/";
     char headers[1300];
     snprintf(headers, sizeof(headers), "Cache-Control: no-store\r\n%s", cors);
     if (!tailhttp_header(req, "X-TailRemote")) {
@@ -115,7 +146,11 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
     const char *path = getenv("PATH");
     char search[2 * PATH_MAX];
     snprintf(search, sizeof(search), "%s/.local/bin:%s", home, path ? path : "");
-    if (post) {
+    if (post && !strncmp(req->path, ask, sizeof(ask) - 1)) {
+        status = answer_ask(req, &jb, req->path + sizeof(ask) - 1);
+    } else if (!post && !strcmp(req->path, "/api/agents/asks")) {
+        status = read_asks(host, conn, &jb, req);
+    } else if (post) {
         status = change(&jb, req, home, search);
     } else if (!strcmp(req->path, "/api/agents")) {
         tr_agents_write_list(&jb, home, search);
@@ -149,7 +184,8 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
                         : status == 400   ? (strstr(req->path, "/rename") ? "A title needs 1 to 200 characters on one line."
                                              : strstr(req->path, "/message") ? "A message cannot start with ! or /. Type that in the terminal."
                                                           : "Invalid request.")
-                        : status == 409 ? (strstr(req->path, "/message") ? "The agent is asking a question. Answer it in its terminal."
+                        : status == 409 ? (strstr(req->path, "/asks/") ? "This was already answered."
+                                         : strstr(req->path, "/message") ? "The agent is asking a question. Answer it in its terminal."
                                                                         : strstr(req->path, "/delete") ? "This conversation is running. Stop it first."
                                                                         : "This session is open in another program.")
                         : status == 500 ? (strstr(req->path, "/message") || strstr(req->path, "/terminal") ? "This agent's window cannot be reached from here."

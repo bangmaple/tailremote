@@ -282,7 +282,137 @@ static void test_terminal(void) {
     assert(tr_agents_term_stop(id) == 200 && !tr_agents_term_exists(id) && tr_agents_term_stop(id) == 404);
 }
 
+/* A PermissionRequest hook as Claude Code runs it; its output ends up in the file "said". */
+static pid_t hook(const char *program, const char *event) {
+    put("event", event);
+    pid_t pid = fork();
+    if (pid == 0) {
+        int in = open(at("event"), O_RDONLY), out = open(at("said"), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (dup2(in, 0) == 0 && dup2(out, 1) == 1) execl(program, program, TR_AGENTS_ASK, home, (char *)NULL);
+        _exit(1);
+    }
+    return pid;
+}
+
+static tr_jv_t *asks(size_t want) {
+    for (int i = 0;; usleep(50000), ++i) {
+        tr_jb_t jb;
+        tr_jb_init(&jb, 256);
+        assert(tr_agents_write_asks(&jb, ""));
+        tr_jv_t *v = take(&jb);
+        if (tr_jv_len(tr_jv_get(v, "asks")) == want) return v;
+        tr_json_free(v);
+        assert(i < 100);
+    }
+}
+
+static int answer(const char *id, const char *body) {
+    tr_jv_t *v = tr_json_parse(body, strlen(body));
+    int status = tr_agents_answer(id, v);
+    tr_json_free(v);
+    return status;
+}
+
+static void said(pid_t pid, const char *want) {
+    char got[2048] = "";
+    int status = -1;
+    assert(waitpid(pid, &status, 0) == pid && status == 0);
+    FILE *f = fopen(at("said"), "r");
+    assert(f);
+    got[fread(got, 1, sizeof(got) - 1, f)] = '\0';
+    fclose(f);
+    if (strcmp(got, want)) fprintf(stderr, "said: %s\nwant: %s\n", got, want);
+    assert(!strcmp(got, want));
+}
+
+static void test_ask(const char *program) {
+    static const char color[] = "{\"session_id\":\"" L "\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":["
+                                "{\"question\":\"Which?\",\"options\":[{\"label\":\"Red\"}],\"multiSelect\":false}]}}";
+    static const char touch[] = "{\"session_id\":\"" L "\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"touch x\"}}";
+    char id[33];
+    assert(setenv("XDG_RUNTIME_DIR", home, 1) == 0);
+    put_live(".claude/sessions/9.json", getpid(), L, "waiting");
+    tr_json_free(asks(0));
+
+    pid_t pid = hook(program, color);
+    tr_jv_t *v = asks(1);
+    const tr_jv_t *a = tr_jv_at(tr_jv_get(v, "asks"), 0);
+    snprintf(id, sizeof(id), "%s", field(a, "id"));
+    assert(!strcmp(field(a, "session"), L) && !strcmp(field(tr_jv_at(tr_jv_get(a, "questions"), 0), "question"), "Which?"));
+    tr_jb_t jb;
+    tr_jb_init(&jb, 256);
+    assert(!tr_agents_write_asks(&jb, field(v, "key")));
+    tr_jb_free(&jb);
+    tr_json_free(v);
+    assert(answer("../../etc/passwd", "{\"allow\":true}") == 404 && answer(id, "{}") == 400 && answer(id, "{\"allow\":1}") == 400);
+    assert(answer(id, "{\"allow\":true}") == 400 && answer(id, "{\"allow\":true,\"answers\":{\"Other?\":\"Red\"}}") == 400);
+    assert(answer(id, "{\"allow\":true,\"answers\":{\"Which?\":[\"Red\"]}}") == 400);
+    assert(answer(id, "{\"allow\":true,\"answers\":{\"Which?\":\"Red\"}}") == 200);
+    said(pid, "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":"
+              "{\"questions\":[{\"question\":\"Which?\",\"options\":[{\"label\":\"Red\"}],\"multiSelect\":false}],"
+              "\"answers\":{\"Which?\":\"Red\"}}}}}");
+    assert(answer(id, "{\"allow\":false}") == 404);
+
+    /* Several choices become one text. */
+    pid = hook(program, "{\"session_id\":\"" L "\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":["
+                        "{\"question\":\"Parts?\",\"multiSelect\":true}]}}");
+    v = asks(1);
+    assert(answer(field(tr_jv_at(tr_jv_get(v, "asks"), 0), "id"), "{\"allow\":true,\"answers\":{\"Parts?\":[\"A\",\"B\"]}}") == 200);
+    tr_json_free(v);
+    said(pid, "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\",\"updatedInput\":"
+              "{\"questions\":[{\"question\":\"Parts?\",\"multiSelect\":true}],\"answers\":{\"Parts?\":\"A, B\"}}}}}");
+
+    /* An argument that changes what the command may do is never left out. */
+    pid = hook(program, "{\"session_id\":\"" L "\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\",\"dangerouslyDisableSandbox\":true}}");
+    v = asks(1);
+    a = tr_jv_at(tr_jv_get(v, "asks"), 0);
+    assert(!strcmp(field(a, "text"), "{\"command\":\"ls\",\"dangerouslyDisableSandbox\":true}"));
+    assert(answer(field(a, "id"), "{\"allow\":false}") == 200);
+    tr_json_free(v);
+    assert(waitpid(pid, NULL, 0) == pid);
+
+    pid = hook(program, touch);
+    v = asks(1);
+    a = tr_jv_at(tr_jv_get(v, "asks"), 0);
+    snprintf(id, sizeof(id), "%s", field(a, "id"));
+    assert(!strcmp(field(a, "text"), "touch x") && !tr_jv_bool(tr_jv_get(a, "cut"), true));
+    tr_json_free(v);
+    /* Only the first answer counts. The hook is stopped, so that both arrive before it looks. */
+    assert(kill(pid, SIGSTOP) == 0 && answer(id, "{\"allow\":false}") == 200 && answer(id, "{\"allow\":true}") == 409);
+    assert(kill(pid, SIGCONT) == 0);
+    said(pid, "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\","
+              "\"message\":\"The user said no on their phone.\"}}}");
+
+    pid = hook(program, touch);
+    v = asks(1);
+    assert(answer(field(tr_jv_at(tr_jv_get(v, "asks"), 0), "id"), "{\"allow\":true}") == 200);
+    tr_json_free(v);
+    said(pid, "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}");
+
+    /* Answered on the computer: the hook goes without a word. */
+    pid = hook(program, touch);
+    tr_json_free(asks(1));
+    usleep(300000);
+    put_live(".claude/sessions/9.json", getpid(), L, "busy");
+    said(pid, "");
+    put_live(".claude/sessions/9.json", getpid(), L, "waiting");
+
+    /* A killed hook leaves nothing to answer. */
+    pid = hook(program, touch);
+    tr_json_free(asks(1));
+    assert(kill(pid, SIGKILL) == 0 && waitpid(pid, NULL, 0) == pid);
+    tr_json_free(asks(0));
+    /* Not a running session, or no event at all. */
+    said(hook(program, "{\"session_id\":\"" B "\",\"tool_name\":\"Bash\",\"tool_input\":{}}"), "");
+    said(hook(program, "nonsense"), "");
+    const char *status = NULL;
+    put_live(".claude/sessions/9.json", getpid(), L, "shell");
+    assert(tr_agents_live(home, L, &status) == getpid() && !strcmp(status, "idle"));
+    assert(unlink(at(".claude/sessions/9.json")) == 0);
+}
+
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], TR_AGENTS_ASK)) return tr_agents_ask(argv[2]);
     /* The mirror runs this program again. */
     if (argc == 3 && !strcmp(argv[1], TR_AGENTS_MIRROR)) return tr_agents_mirror(atoi(argv[2]));
     assert(mkdtemp(home));
@@ -426,6 +556,7 @@ int main(int argc, char **argv) {
     tr_json_free(v);
 
     test_terminal();
+    test_ask(argv[0]);
     put("fake/gio", "#!/bin/sh\n[ \"$1 $2\" = 'trash --' ] && mv \"$3\" \"$HOME/trash/\"\n");
     assert(chmod(at("fake/gio"), 0700) == 0 && mkdir(at("trash"), 0700) == 0 && mkdir(at(".claude/projects/p/" WIDE), 0700) == 0);
     char path[600];

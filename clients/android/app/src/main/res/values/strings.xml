@@ -61,4 +61,12 @@
     <string name="disconnect">Disconnect</string>
     <string name="connected">Connected</string>
     <string name="open">Open</string>
+    <string name="ask_channel">Agent questions</string>
+    <string name="ask_about">Notifies you when an agent waits for you, also after you close the app. Uses some battery.</string>
+    <string name="ask_running">Waiting for agent questions</string>
+    <string name="ask_failed">The answer did not arrive. Open the app to try again.</string>
+    <string name="ask_gone">This was answered already. Your answer was not used.</string>
+    <string name="ask_cut">Too long to allow from here. Open the terminal.</string>
+    <string name="ask_all">Answer every question first.</string>
+    <string name="send">Send</string>
 </resources>

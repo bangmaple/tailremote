@@ -5,6 +5,7 @@ Each release section is the single source of truth for GitHub Release notes (ext
 
 ## Unreleased
 
+- **Agent questions on the phone (Linux hosts)**: when a Claude Code session waits for a permission, a plan or a choice, the iPhone and Android apps show a notification with Allow and Deny or the choices, also while the app is in the background. Long or multi-line commands can only be allowed inside the app, where they show in full. The dialog in the terminal keeps working; the first answer counts. Needs a hook in Claude Code, see [linux/README.md](linux/README.md#agent-questions-on-the-phone).
 - **Linux: settings in a native window**: `tailremote` opens a GTK window with this computer's address, connected devices and your other computers on the first page, and every host setting behind the gear. The settings page in the browser stays for changing a computer from another device. Omarchy and systems without libadwaita keep the built-in panel.
 
 ## v2.5.1 (2026-12-27)

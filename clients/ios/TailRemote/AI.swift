@@ -12,10 +12,8 @@ struct AIRequest: Equatable {
 
 /// Reads GET /api/ai of each saved computer while the app is open, with the web view's cookies.
 @MainActor
-final class AIWatch: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
+final class AIWatch: ObservableObject {
     @Published private(set) var requests: [String: AIRequest] = [:]
-    /// Set when the person taps the notification.
-    @Published var tapped = false
     /// The Devices screen is on display, so a new request needs no notification.
     var onDevices = true
 
@@ -37,11 +35,6 @@ final class AIWatch: NSObject, ObservableObject, UNUserNotificationCenterDelegat
         config.timeoutIntervalForResource = 4
         return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
     }()
-
-    override init() {
-        super.init()
-        UNUserNotificationCenter.current().delegate = self
-    }
 
     /// Runs until the task is cancelled: in the background and during a session.
     func watch() async {
@@ -89,7 +82,7 @@ final class AIWatch: NSObject, ObservableObject, UNUserNotificationCenterDelegat
             request.setValue(Self.origin(url), forHTTPHeaderField: "Origin")
             request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         }
-        let answer = try? await Self.read(request)
+        let answer = try? await Self.read(request, with: Self.session)
         if Task.isCancelled { return }
         if let answer, Self.refuses(answer.status) { refused[computer.id] = cookie ?? "" }
         show(answer?.status == 200 ? Self.parse(answer?.data ?? Data()) : nil, for: computer)
@@ -110,35 +103,25 @@ final class AIWatch: NSObject, ObservableObject, UNUserNotificationCenterDelegat
         }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
-    }
-
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            didReceive response: UNNotificationResponse) async {
-        await MainActor.run { tapped = true }
-    }
-
     /// The app's own language choice, which `String(localized:)` does not follow.
-    private static func localized(_ key: String) -> String {
+    static func localized(_ key: String) -> String {
         let lang = UserDefaults.standard.string(forKey: "lang") ?? ""
         let bundle = Bundle.main.path(forResource: lang, ofType: "lproj").flatMap(Bundle.init(path:)) ?? .main
         return bundle.localizedString(forKey: key, value: nil, table: nil)
     }
 
-    private nonisolated static func read(_ request: URLRequest) async throws -> (status: Int, data: Data) {
+    nonisolated static func read(_ request: URLRequest, with session: URLSession, limit: Int = 65536) async throws -> (status: Int, data: Data) {
         let (bytes, response) = try await session.bytes(for: request)
         var data = Data()
         for try await byte in bytes {
             data.append(byte)
-            if data.count > 65536 { throw URLError(.dataLengthExceedsMaximum) }
+            if data.count > limit { throw URLError(.dataLengthExceedsMaximum) }
         }
         return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
     }
 
     /// The cookies the web view would send there. Cookies ignore ports, as in the web view.
-    private static func cookieHeader(_ cookies: [HTTPCookie], for url: URL) -> String? {
+    static func cookieHeader(_ cookies: [HTTPCookie], for url: URL) -> String? {
         let host = url.host?.lowercased() ?? ""
         let matching = cookies.filter { cookie in
             let domain = cookie.domain.lowercased()
@@ -150,7 +133,7 @@ final class AIWatch: NSObject, ObservableObject, UNUserNotificationCenterDelegat
     }
 
     /// As a browser writes it: hosts compare it with their own address.
-    private static func origin(_ url: URL) -> String {
+    static func origin(_ url: URL) -> String {
         var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
         parts?.scheme = url.scheme?.lowercased()
         parts?.path = ""
@@ -172,10 +155,11 @@ final class AIWatch: NSObject, ObservableObject, UNUserNotificationCenterDelegat
         return nil
     }
 
-    /// One line of plain text: no control or direction characters, and not too long.
-    private static func plain(_ value: Any?, _ limit: Int) -> String? {
+    /// Plain text on one line, or with its line breaks: no control or direction characters, and not too long.
+    nonisolated static func plain(_ value: Any?, _ limit: Int, lines: Bool = false) -> String? {
         guard let value = value as? String else { return nil }
         let scalars = value.unicodeScalars.prefix(limit * 4).compactMap { scalar -> Unicode.Scalar? in
+            if lines && scalar == "\n" { return scalar }
             if scalar.properties.isWhitespace { return " " }
             switch scalar.properties.generalCategory {
             case .control, .privateUse, .unassigned: return nil
@@ -191,13 +175,15 @@ final class AIWatch: NSObject, ObservableObject, UNUserNotificationCenterDelegat
 }
 
 /// A redirect could lead to another address, with the cookie.
-private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? { nil }
 }
 
 struct AIRequestView: View {
     let request: AIRequest
+    /// Every question on the screen. When it changes, this one may have moved under a finger.
+    let order: [String]
     let answer: (Bool) -> Void
     /// The request the buttons answer. It lags half a second, so a tap meant for what was there before cannot approve.
     @State private var armed: String?
@@ -227,7 +213,8 @@ struct AIRequestView: View {
             .disabled(armed != request.id)
         }
         .padding(.vertical, 4)
-        .task(id: request.id) {
+        .task(id: order) {
+            armed = nil
             try? await Task.sleep(nanoseconds: 500_000_000)
             if !Task.isCancelled { armed = request.id }
         }

@@ -8,6 +8,7 @@
 #include <sys/types.h>
 
 #define TR_AGENTS_MIRROR "--agents-mirror"
+#define TR_AGENTS_ASK "--agents-ask"
 
 /* Reads the AI agents and their saved sessions below a home folder. Never writes there.
  * Each writer adds one JSON value to jb. */
@@ -22,6 +23,8 @@ bool tr_agents_find_program(const char *program, const char *path, char *out, si
 /* The Claude Code process that has this session open, or 0.
  * `status` (may be NULL) gets "busy", "idle", "waiting" (it asks something) or "closed". */
 pid_t tr_agents_live(const char *home, const char *id, const char **status);
+/* What Claude Code calls the running session, else its folder. False when it is not running. */
+bool tr_agents_live_name(const char *home, const char *id, char *out, size_t cap);
 /* Gives a saved conversation another title. Returns 200, 400, 404 or 500. */
 int tr_agents_rename(const char *home, const char *id, const char *title);
 /* The file of a saved conversation, or false. */
@@ -51,3 +54,12 @@ int tr_agents_term_message(const char *home, const char *id, const char *text);
 int tr_agents_term_resize(const char *id, int cols, int rows);
 int tr_agents_term_show(const char *id);
 int tr_agents_term_stop(const char *id);
+
+/* A PermissionRequest hook of Claude Code: puts the question on stdin up for the phone apps and prints their answer.
+ * Prints nothing once it was answered on this computer. */
+int tr_agents_ask(const char *home);
+/* Adds {"key","asks":[{"id","session","name","tool","text","cut"}]}, or "questions" for AskUserQuestion.
+ * False and nothing added when `seen` is the current key. */
+bool tr_agents_write_asks(tr_jb_t *jb, const char *seen);
+/* {"allow":bool,"answers":{question: label}}. Returns 200, 400, 404, 409 (answered already) or 500. */
+int tr_agents_answer(const char *id, const tr_jv_t *body);

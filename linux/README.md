@@ -64,3 +64,21 @@ Run the C contract test suite with:
 ```sh
 ctest --test-dir linux/build --output-on-failure
 ```
+
+## Agent questions on the phone
+
+The iPhone and Android apps can answer what a Claude Code session on this computer waits for. Turn on "AI agents" in the settings, then add this hook to `~/.claude/settings.json` (and to the `settings.json` of every other `CLAUDE_CONFIG_DIR` you use), with the path from `command -v tailremote`:
+
+```json
+{
+  "hooks": {
+    "PermissionRequest": [
+      { "hooks": [{ "type": "command", "command": "/usr/bin/tailremote --agents-ask", "timeout": 86400 }] }
+    ]
+  }
+}
+```
+
+Keep the `timeout` (seconds): after it the question leaves the phone, but stays in the terminal. The question also stays usable in the terminal all the time, and the first answer counts. If TailRemote is not running, nothing changes for Claude Code.
+
+Only devices in your tailnet that may control this computer can answer. To stop the notifications, turn off "Agent questions" in the app.

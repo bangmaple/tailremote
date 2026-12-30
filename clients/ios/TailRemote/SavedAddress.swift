@@ -72,10 +72,17 @@ enum SavedComputers {
         query[kSecReturnData as String] = true
         var found: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let data = found as? Data else { return [] }
-        if let list = try? JSONDecoder().decode([Computer].self, from: data) { return list }
+        if let list = try? JSONDecoder().decode([Computer].self, from: data) {
+            names = Dictionary(list.map { ($0.id, $0.name) }) { $1 }
+            return list
+        }
         // The first version saved a single address as plain text.
         return Address.parse(String(decoding: data, as: UTF8.self)).map { [Computer(address: $0)] } ?? []
     }
+
+    /// Names for the background, where a locked phone does not open the keychain.
+    private static var names: [String: String] = [:]
+    static func name(_ id: String) -> String? { names[id] }
 
     static func save(_ list: [Computer]) {
         guard let data = try? JSONEncoder().encode(list) else { return }

@@ -725,6 +725,10 @@ int main(int argc, char **argv) {
     if (strcmp(argv[1], TR_AGENTS_MIRROR) == 0) {
         return argc == 3 ? tr_agents_mirror(atoi(argv[2])) : 2;
     }
+    if (strcmp(argv[1], TR_AGENTS_ASK) == 0) {
+        const char *home = getenv("HOME");
+        return home && home[0] ? tr_agents_ask(home) : 0;
+    }
     if (strcmp(argv[1], "up") == 0) {
         return cmd_up(argc - 2, argv + 2);
     }

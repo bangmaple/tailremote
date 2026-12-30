@@ -60,4 +60,12 @@
     <string name="disconnect">Ngắt kết nối</string>
     <string name="connected">Đang kết nối</string>
     <string name="open">Mở</string>
+    <string name="ask_channel">Câu hỏi từ agent</string>
+    <string name="ask_about">Báo khi agent chờ bạn, cả khi đã đóng ứng dụng. Tốn thêm chút pin.</string>
+    <string name="ask_running">Đang chờ câu hỏi từ agent</string>
+    <string name="ask_failed">Câu trả lời chưa tới nơi. Mở ứng dụng để thử lại.</string>
+    <string name="ask_gone">Câu này đã được trả lời rồi. Câu trả lời của bạn không được dùng.</string>
+    <string name="ask_cut">Quá dài để duyệt tại đây. Hãy mở terminal.</string>
+    <string name="ask_all">Hãy trả lời mọi câu hỏi trước.</string>
+    <string name="send">Gửi</string>
 </resources>
