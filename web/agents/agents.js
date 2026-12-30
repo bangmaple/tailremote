@@ -489,7 +489,7 @@ function start() {
 
   function view(id) {
     if (id === (viewed?.id || '')) return;
-    stopVoice();
+    voice.stop();
     viewed = agents.find((item) => item.id === id) || null;
     showChat();
   }
@@ -662,7 +662,7 @@ function start() {
   function open() {
     opened = true;
     if (current !== location.hash.slice(1)) {
-      stopVoice();
+      voice.stop();
       agents = [];
       agentsAt = 0;
       viewed = null;
@@ -746,44 +746,37 @@ function start() {
   $('more').onclick = () => openMenu(current);
   $('menu').onclick = (event) => { if (event.target === $('menu')) $('menu').close(); };
 
+  let typedFirst = '';
   const voice = createVoice({
     language: () => $('language').value,
-    say: (text, cancellable) => {
-      // The newest words: a long message would push the chat off the screen.
-      const heard = text.length > 160 ? `… ${text.slice(-160)}` : text;
-      $('voiceState').textContent = cancellable ? `${heard} (tap to cancel)` : heard;
+    write: (text) => {
+      $('message').value = typedFirst + text;
+      $('message').scrollTop = $('message').scrollHeight;
+    },
+    say: (text) => {
+      $('voiceState').textContent = text;
       $('voiceBar').hidden = !text;
     },
-    send: (text) => api(current, 'message', { text }),
-    poll: async () => {
-      const { messages, status } = await api(current, 'messages?before=0');
-      return { messages, waits: status === 'waiting' };
-    },
+    ended: () => $('mic').setAttribute('aria-pressed', 'false'),
   });
-  function stopVoice() {
-    voice.stop();
-    $('mic').setAttribute('aria-pressed', 'false');
-    $('voiceBar').hidden = true;
-  }
   $('mic').onclick = () => {
-    if (voice.on) { stopVoice(); return; }
+    if (voice.on) { voice.stop(); return; }
     if (!voice.supported) {
       $('voiceState').textContent = "This browser has no speech recognition. Use the keyboard's dictation key.";
       $('voiceBar').hidden = false;
       return;
     }
+    typedFirst = $('message').value.replace(/(\S)$/, '$1 ');
     $('mic').setAttribute('aria-pressed', 'true');
-    $('voiceState').textContent = 'Listening';
-    $('voiceBar').hidden = false;
     voice.start();
   };
-  $('voiceState').onclick = () => voice.cancel();
+  // The person corrects the text: more words would overwrite that.
+  $('message').oninput = () => voice.stop();
   $('language').value = localStorage.getItem('tr.voiceLanguage') || (navigator.language.startsWith('vi') ? 'vi-VN' : 'en-US');
-  $('language').onchange = () => { localStorage.setItem('tr.voiceLanguage', $('language').value); if (voice.on) { stopVoice(); $('mic').click(); } };
-  // A phone in a pocket must not listen. In a browser a talk goes on behind another window.
-  const app = window.tailremoteDefaults || window.parent.tailremoteDefaults;
-  if (app) document.addEventListener('visibilitychange', () => { if (document.hidden) stopVoice(); });
-  if (app) window.parent.addEventListener('tailremote-minimized', () => stopVoice());
+  $('language').onchange = () => { localStorage.setItem('tr.voiceLanguage', $('language').value); if (voice.on) { voice.stop(); $('mic').click(); } };
+  // A phone in a pocket must not listen.
+  document.addEventListener('visibilitychange', () => { if (document.hidden) voice.stop(); });
+  window.parent.addEventListener('tailremote-minimized', () => voice.stop());
 
   function drawFiles() {
     $('files').hidden = !files.length;
@@ -837,6 +830,7 @@ function start() {
   $('paste').onclick = async () => {
     // The phone only allows this read as the first thing in the tap.
     const payload = await readClipboardPayload(clipboard);
+    voice.stop();
     if (payload?.files) addFiles(payload.files);
     else if (payload?.text) $('message').setRangeText(payload.text, $('message').selectionStart, $('message').selectionEnd, 'end');
     $('sendState').textContent = payload?.files || payload?.text ? '' : 'The clipboard is empty or cannot be read.';
@@ -849,7 +843,7 @@ function start() {
   if (window.parent !== window) {
     $('leave').onclick = (event) => {
       event.preventDefault();
-      stopVoice();
+      voice.stop();
       minimized = true;
       window.parent.postMessage('agents-close', location.origin);
     };
@@ -918,6 +912,7 @@ function start() {
   };
   $('composer').onsubmit = async (event) => {
     event.preventDefault();
+    voice.stop();
     const id = current;
     const typed = $('message').value;
     const attached = files;

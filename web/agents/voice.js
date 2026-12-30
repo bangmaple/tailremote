@@ -1,127 +1,79 @@
-// Hands-free talk with an agent: what is heard is sent as a chat message, new replies are read aloud.
-// It only ever uses the message route, which refuses while Claude asks a question, so speech cannot approve one.
+// Dictation: what is heard goes into the message box, and the person reads it and sends it.
 
-/** Agent texts of a page that follow the newest one already known. */
-export function newReplies(messages, seen) {
-  return messages.filter((m) => m.role !== 'user' && m.text && m.time > seen).map((m) => m.text);
-}
-
-export function createVoice({ language, say, send, poll }) {
+export function createVoice({ language, write, say, ended }) {
   // This page can be a layer in the viewer. The phone apps give speech and the microphone to the top page only.
   const home = window.parent ?? window;
   const Recognition = home.SpeechRecognition || home.webkitSpeechRecognition;
   let on = false;
   let recognition = null;
-  let pending = '';
-  let sendTimer = 0;
-  let pollTimer = 0;
-  // Utterances not finished yet; speechSynthesis.pending leaves out the one being read.
-  let speaking = 0;
-  let seen = '';
-  let warned = false;
-  let round = 0;
+  let kept = '';
+  let interim = '';
+  let hint = 0;
+  let end = 0;
+
+  function waitForWords() {
+    clearTimeout(hint);
+    clearTimeout(end);
+    if (!kept && !interim) hint = setTimeout(() => say('Nothing heard yet. Check the microphone and the language.'), 8000);
+    // A forgotten microphone must not stay on.
+    end = setTimeout(stop, 30000);
+  }
 
   function listen() {
-    if (!on || speaking || recognition) return;
+    if (!on || recognition) return;
     recognition = new Recognition();
     recognition.lang = language();
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.onresult = (event) => {
-      clearTimeout(sendTimer);
-      let interim = '';
+      if (!on) return;
+      interim = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const text = event.results[i][0].transcript;
-        if (event.results[i].isFinal) pending += `${text.trim()} `;
+        if (event.results[i].isFinal) kept += `${text.trim()} `;
         else interim += text;
       }
-      say(`${pending}${interim}`, Boolean(pending));
-      // 2 s of silence sends it; more speech or a tap on the text starts over.
-      if (pending && !interim) sendTimer = setTimeout(flush, 2000);
+      say('Listening');
+      write(`${kept}${interim}`.trim());
+      waitForWords();
     };
     recognition.onerror = (event) => {
-      if (event.error === 'no-speech' || event.error === 'aborted') return;
+      if (!on || event.error === 'no-speech' || event.error === 'aborted') return;
       stop();
-      say(`Speech recognition failed (${event.error}). The keyboard's dictation key still works.`);
+      say(event.error === 'not-allowed' || event.error === 'service-not-allowed'
+        ? 'The microphone or speech recognition is not allowed. Turn both on in the settings of this device.'
+        : `Speech recognition failed (${event.error}). The keyboard's dictation key still works.`);
     };
+    // It ends by itself after a pause, also without a last result.
     recognition.onend = () => {
       recognition = null;
+      if (interim) kept += `${interim.trim()} `;
+      interim = '';
       setTimeout(listen, 300);
     };
     recognition.start();
   }
 
-  async function flush() {
-    const text = pending.trim();
-    pending = '';
-    if (!text) return;
-    try {
-      await send(text);
-      say(`Sent: ${text}`);
-    } catch (error) {
-      say(error.message);
-      read(error.message);
-    }
-  }
-
-  function read(text) {
-    if (!home.speechSynthesis) return;
-    speaking++;
-    const mine = round;
-    recognition?.abort();
-    const utterance = new home.SpeechSynthesisUtterance(text.replace(/```[\s\S]*?```/g, ' … ').slice(0, 1500));
-    utterance.lang = language();
-    utterance.onend = utterance.onerror = () => {
-      if (mine !== round) return;
-      speaking--;
-      listen();
-    };
-    home.speechSynthesis.speak(utterance);
-  }
-
-  async function watch(mine) {
-    try {
-      const { messages, waits } = await poll();
-      if (mine !== round) return;
-      for (const text of newReplies(messages, seen)) read(text);
-      seen = messages.reduce((latest, m) => (m.time > latest ? m.time : latest), seen);
-      if (waits && !warned) read('Claude is asking a question. Open the terminal and tap your answer.');
-      warned = waits;
-    } catch (error) {
-      if (mine === round) say(error.message);
-    }
-    if (mine === round) pollTimer = setTimeout(() => watch(mine), 3000);
-  }
-
   function stop() {
+    if (!on) return;
     on = false;
-    round++;
-    pending = '';
-    speaking = 0;
-    clearTimeout(sendTimer);
-    clearTimeout(pollTimer);
+    clearTimeout(hint);
+    clearTimeout(end);
     recognition?.abort();
-    home.speechSynthesis?.cancel();
+    say('');
+    ended();
   }
 
   return {
     supported: Boolean(Recognition),
     get on() { return on; },
-    async start() {
+    start() {
       on = true;
-      warned = false;
-      const mine = ++round;
-      // Only what arrives from now on is read.
-      home.speechSynthesis?.speak(new home.SpeechSynthesisUtterance(''));
+      kept = '';
+      interim = '';
+      say('Listening');
+      waitForWords();
       listen();
-      const { messages } = await poll().catch(() => ({ messages: [] }));
-      seen = messages.reduce((latest, m) => (m.time > latest ? m.time : latest), '');
-      if (mine === round) watch(mine);
-    },
-    cancel() {
-      clearTimeout(sendTimer);
-      pending = '';
-      say('Cancelled.');
     },
     stop,
   };

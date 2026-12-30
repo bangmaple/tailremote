@@ -194,7 +194,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
 
     @Override
     protected void onStop() {
-        quiet();
+        speech.mute();
         super.onStop();
     }
 
@@ -274,7 +274,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     private void minimize() {
         if (web == null) return;
         leaveFullscreen();
-        quiet();
+        speech.mute();
         root.removeView(web);
         tellMinimized(web, true);
         minimized.put(Address.origin(address), web);
@@ -1057,14 +1057,9 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         web.requestFocus();
     }
 
-    private void quiet() {
-        speech.mute();
-        speech.hush();
-    }
-
     private void closeWeb() {
         leaveFullscreen();
-        quiet();
+        speech.mute();
         devices = null;
         root.removeAllViews();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -1221,16 +1216,6 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         @JavascriptInterface
         public void mute() {
             onPage(speech::mute);
-        }
-
-        @JavascriptInterface
-        public void speak(int id, String text, String lang) {
-            onPage(() -> speech.speak(id, text, lang));
-        }
-
-        @JavascriptInterface
-        public void hush() {
-            onPage(speech::hush);
         }
 
         private void onPage(Runnable act) {

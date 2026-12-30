@@ -8,20 +8,16 @@ import android.os.Bundle;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
-import android.speech.tts.TextToSpeech;
-import android.speech.tts.UtteranceProgressListener;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.function.Consumer;
 import org.json.JSONObject;
 
-/** Listens and reads aloud for the page, because a WebView can do neither. Main thread only. */
+/** Listens for the page, because a WebView cannot. Main thread only. */
 final class Speech implements RecognitionListener {
     static final int ASK_SPEECH = 4;
 
     /** The parts of the Web Speech API that web/agents/voice.js uses. */
-    static final String SHIM = "if(!window.tailremoteSaid){(()=>{let last=0,open=null;const said=new Map();"
+    static final String SHIM = "if(!window.tailremoteHeard){(()=>{let last=0,open=null;"
             + "window.SpeechRecognition=class{"
             + "start(){this.id=++last;open=this;TailRemoteApp.listen(this.id,this.lang||'');}"
             + "abort(){if(open!==this)return;open=null;TailRemoteApp.mute();setTimeout(()=>this.onend?.());}"
@@ -30,20 +26,13 @@ final class Speech implements RecognitionListener {
             + "if(error)r.onerror?.({error});"
             + "else r.onresult?.({resultIndex:0,results:[Object.assign([{transcript:text}],{isFinal:final})]});"
             + "if(final||error)r.onend?.();};"
-            + "window.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};"
-            + "Object.defineProperty(window,'speechSynthesis',{configurable:true,value:{"
-            + "speak(u){said.set(++last,u);TailRemoteApp.speak(last,u.text,u.lang||'');},"
-            + "cancel(){said.clear();TailRemoteApp.hush();}}});"
-            + "window.tailremoteSaid=(id)=>{const u=said.get(id);said.delete(id);u?.onend?.();};})();}";
+            + "})();}";
 
     private final Activity activity;
     private final Consumer<String> page;
     private SpeechRecognizer recognizer;
     private int listening;
     private String language = "";
-    private TextToSpeech voice;
-    private boolean ready;
-    private final List<Runnable> waiting = new ArrayList<>();
 
     /** `page` runs JavaScript in the page on screen. */
     Speech(Activity activity, Consumer<String> page) {
@@ -84,62 +73,10 @@ final class Speech implements RecognitionListener {
         if (recognizer != null) recognizer.cancel();
     }
 
-    void speak(int id, String text, String lang) {
-        if (text.trim().isEmpty()) {
-            said(id);
-            return;
-        }
-        Runnable say = () -> {
-            voice.setLanguage(Locale.forLanguageTag(lang));
-            if (voice.speak(text, TextToSpeech.QUEUE_ADD, null, String.valueOf(id)) != TextToSpeech.SUCCESS) said(id);
-        };
-        if (ready) {
-            say.run();
-            return;
-        }
-        waiting.add(say);
-        if (voice != null) return;
-        voice = new TextToSpeech(activity, status -> activity.runOnUiThread(() -> {
-            if (voice == null) return;
-            // Without an engine speak() fails, and that counts as said.
-            ready = true;
-            voice.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                @Override
-                public void onStart(String id) {}
-
-                @Override
-                public void onDone(String id) {
-                    activity.runOnUiThread(() -> said(Integer.parseInt(id)));
-                }
-
-                @Override
-                public void onError(String id) {
-                    onDone(id);
-                }
-            });
-            List<Runnable> all = new ArrayList<>(waiting);
-            waiting.clear();
-            all.forEach(Runnable::run);
-        }));
-    }
-
-    void hush() {
-        waiting.clear();
-        if (voice != null) voice.stop();
-    }
-
     void close() {
         mute();
-        hush();
         if (recognizer != null) recognizer.destroy();
-        if (voice != null) voice.shutdown();
         recognizer = null;
-        voice = null;
-        ready = false;
-    }
-
-    private void said(int id) {
-        page.accept("window.tailremoteSaid?.(" + id + ")");
     }
 
     private void heard(String text, boolean end, String error) {

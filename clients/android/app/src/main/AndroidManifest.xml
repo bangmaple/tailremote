@@ -14,9 +14,6 @@
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
-        <intent>
-            <action android:name="android.intent.action.TTS_SERVICE" />
-        </intent>
     </queries>
     <!-- Cleartext: Direct Network hosts serve plain http. No backup: the saved address may hold a token. -->
     <application

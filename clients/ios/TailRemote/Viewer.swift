@@ -31,10 +31,12 @@ struct Viewer: UIViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.isElementFullscreenEnabled = true
         config.userContentController.addUserScript(WKUserScript(
-            source: Self.clipboardShim + defaults, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            source: Self.clipboardShim + Dictation.shim + defaults, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "clipboard")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "app")
+        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "speech")
         let web = WKWebView(frame: .zero, configuration: config)
+        context.coordinator.dictation = Dictation { [weak web] script in web?.evaluateJavaScript(script) }
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
         web.isOpaque = false
@@ -59,11 +61,12 @@ struct Viewer: UIViewRepresentable {
         context.coordinator.minimized = minimized
         context.coordinator.tell(web)
         // Keys follow the page on screen.
-        if minimized { web.endEditing(true); web.resignFirstResponder() } else { web.becomeFirstResponder() }
+        if minimized { context.coordinator.dictation?.stop(); web.endEditing(true); web.resignFirstResponder() } else { web.becomeFirstResponder() }
     }
 
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
         web.configuration.userContentController.removeAllScriptMessageHandlers()
+        coordinator.dictation?.stop()
         web.stopLoading()
         web.loadHTMLString("", baseURL: nil)
     }
@@ -74,6 +77,7 @@ struct Viewer: UIViewRepresentable {
         private let said: (String) -> Void
         private var saved: [ObjectIdentifier: URL] = [:]
         var minimized = false
+        var dictation: Dictation?
 
         /// accessibilityHidden does not reach the content of a web view, so the page itself becomes inert.
         func tell(_ web: WKWebView) {
@@ -91,7 +95,11 @@ struct Viewer: UIViewRepresentable {
             guard !minimized, message.frameInfo.isMainFrame, Address.sameOrigin(address, message.webView?.url) else {
                 return replyHandler(nil, "Not allowed.")
             }
-            if message.name == "app" {
+            if message.name == "speech" {
+                let body = message.body as? [String: Any]
+                if let id = body?["id"] as? Int { dictation?.start(id, body?["lang"] as? String ?? "") } else { dictation?.stop() }
+                replyHandler(nil, nil)
+            } else if message.name == "app" {
                 said(message.body as? String ?? "")
                 replyHandler(nil, nil)
             } else if let text = message.body as? String {
@@ -142,7 +150,10 @@ struct Viewer: UIViewRepresentable {
             webView.evaluateJavaScript("document.getElementById('screen')?.play().catch(() => {}); null")
         }
 
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            dictation?.stop()
+            webView.reload()
+        }
 
         func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                      initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
