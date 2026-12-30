@@ -112,6 +112,22 @@ static int change(tr_jb_t *jb, const tailhttp_req_t *req, const char *home, cons
     return status;
 }
 
+/* POST sessions/<id>/file, body = the file: a picture or document for a chat message, kept in Downloads. */
+static int take_file(tr_host_t *host, tailhttp_conn_t *conn, tr_jb_t *jb, const tailhttp_req_t *req) {
+    char path[1024];
+    if (!tr_host_save_download(host, conn, tailhttp_header(req, "X-Filename"), path, sizeof(path))) return 500;
+    fprintf(stderr, "[agents] %s sent a file for a chat\n", req->peer_ip);
+    tr_jb_obj_begin(jb);
+    tr_jb_kv_str(jb, "path", path);
+    tr_jb_obj_end(jb);
+    return 200;
+}
+
+bool tr_host_is_agent_file(const char *path) {
+    size_t len = strlen(path);
+    return !strncmp(path, "/api/agents/sessions/", 21) && len > 26 && !strcmp(path + len - 5, "/file");
+}
+
 /* Conversations can hold secrets and a terminal can run any command, so these routes are off by default.
  * Like every switch, a tailnet viewer can turn them on. */
 void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req, const char *cors) {
@@ -135,6 +151,11 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
         send_problem(conn, 403, "Keyboard and mouse are turned off for this device.", headers);
         return;
     }
+    bool file = post && tr_host_is_agent_file(req->path);
+    if (file && (tr_host_off(host, TR_OFF_FILES) || (tr_devices_off(device) & TR_OFF_FILES))) {
+        send_problem(conn, 403, "Files are turned off for this device.", headers);
+        return;
+    }
     if ((!post && strcmp(req->method, "GET")) || !home || !home[0]) {
         send_problem(conn, 404, "Endpoint not implemented", headers);
         return;
@@ -150,6 +171,8 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
         status = answer_ask(req, &jb, req->path + sizeof(ask) - 1);
     } else if (!post && !strcmp(req->path, "/api/agents/asks")) {
         status = read_asks(host, conn, &jb, req);
+    } else if (file) {
+        status = take_file(host, conn, &jb, req);
     } else if (post) {
         status = change(&jb, req, home, search);
     } else if (!strcmp(req->path, "/api/agents")) {
@@ -160,17 +183,23 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
         status = 200;
     } else if (!strncmp(req->path, sessions, sizeof(sessions) - 1)) {
         const char *id = req->path + sizeof(sessions) - 1, *slash = strchr(id, '/');
+        char name[64] = "", agent[80] = "";
+        if (slash && (size_t)(slash - id) < sizeof(name)) memcpy(name, id, (size_t)(slash - id));
+        tailhttp_query_param(req, "agent", agent, sizeof(agent));
         if (slash && !strcmp(slash, "/messages")) {
-            char name[64] = "", before[24] = "", seen[24] = "";
-            if ((size_t)(slash - id) < sizeof(name)) memcpy(name, id, (size_t)(slash - id));
+            char before[24] = "", seen[24] = "";
             tailhttp_query_param(req, "before", before, sizeof(before));
             tailhttp_query_param(req, "seen", seen, sizeof(seen));
             bool number = strspn(before, "0123456789") == strlen(before) && strspn(seen, "0123456789") == strlen(seen);
-            status = number ? tr_agents_write_messages(&jb, home, name, strtoull(before, NULL, 10), strtoull(seen, NULL, 10))
+            status = number ? tr_agents_write_messages(&jb, home, name, agent, strtoull(before, NULL, 10), strtoull(seen, NULL, 10))
                             : 400;
+        } else if (slash && !strcmp(slash, "/tools")) {
+            char at[1024] = "";
+            tailhttp_query_param(req, "at", at, sizeof(at));
+            status = tr_agents_write_tools(&jb, home, name, agent, at);
+        } else if (slash && !strcmp(slash, "/agents")) {
+            status = tr_agents_write_subagents(&jb, home, name);
         } else if (slash && !strcmp(slash, "/terminal")) {
-            char name[64] = "";
-            if ((size_t)(slash - id) < sizeof(name)) memcpy(name, id, (size_t)(slash - id));
             status = tr_agents_term_screen(&jb, home, name);
         }
     }
@@ -188,7 +217,8 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
                                          : strstr(req->path, "/message") ? "The agent is asking a question. Answer it in its terminal."
                                                                         : strstr(req->path, "/delete") ? "This conversation is running. Stop it first."
                                                                         : "This session is open in another program.")
-                        : status == 500 ? (strstr(req->path, "/message") || strstr(req->path, "/terminal") ? "This agent's window cannot be reached from here."
+                        : status == 500 ? (file ? "The file could not be saved on that computer."
+                                           : strstr(req->path, "/message") || strstr(req->path, "/terminal") ? "This agent's window cannot be reached from here."
                                            : strstr(req->path, "/delete") ? "Could not move it to the trash."
                                            : strstr(req->path, "/rename") ? "Could not save the title."
                                                                           : "Could not start the terminal.")

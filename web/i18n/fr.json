@@ -96,6 +96,7 @@
   "aiControl.failed": "Cela n’a pas fonctionné. Réessayez.",
   "bar.typeClipboard": "Saisir le texte du presse-papiers",
   "bar.clipboardEmpty": "Le presse-papiers ne contient pas de texte.",
+  "bar.nothingToPaste": "Le presse-papiers est vide ou illisible.",
   "bar.lock": "Verrouiller l'écran",
   "bar.resetView": "Réinitialiser la vue",
   "bar.refresh": "Actualiser l'image",

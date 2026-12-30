@@ -1,4 +1,5 @@
 import { settings as effects, FILTERS, BACKGROUNDS } from './camera-effects.js';
+import { readClipboardPayload } from './clipboard-data.js';
 import { t } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -18,6 +19,7 @@ const ICONS = {
   camera: 'M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z M9 13a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
   mic: 'M12 19v3 M19 10v2a7 7 0 0 1-14 0v-2 M12 2h0a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3h-0a3 3 0 0 1-3-3v-7a3 3 0 0 1 3-3z',
   upload: 'M12 3v12 M17 8l-5-5-5 5 M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4',
+  'clipboard-paste': 'M9 2h6a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1z M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2 M12 10v7 M9 14l3 3 3-3',
   'clipboard-type': 'M9 2h6a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1z M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2 M9 12v-1h6v1 M11 17h2 M12 11v6',
   command: 'M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3',
   lock: 'M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-14a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z M7 11V7a5 5 0 0 1 10 0v4',
@@ -140,6 +142,13 @@ export function installBottomBar({
     input.clearLatched();
     for (const modifier of modifiers) input.toggleModifier(modifier);
     input.keyTap(code);
+  }
+
+  /** Text, a picture or files. A phone only allows this read as the first thing in the tap. */
+  async function pasteClipboard() {
+    const payload = await readClipboardPayload(navigator.clipboard);
+    if (!payload || payload.kind === 'empty') return showToast(t('bar.nothingToPaste'), 3000);
+    input.keyCombo(getHost()?.platform === 'macos' ? 'MetaLeft' : 'ControlLeft', 'KeyV', payload);
   }
 
   async function typeClipboard() {
@@ -289,6 +298,7 @@ export function installBottomBar({
     }
     fillLevels();
     row('upload', t('bar.sendFiles'), () => files.click());
+    row('clipboard-paste', t('transfer.paste'), pasteClipboard);
     row('clipboard-type', t('bar.typeClipboard'), typeClipboard);
     if (platform === 'windows') row('command', 'Ctrl + Alt + Del', () => input.sendSas());
     if (platform === 'linux') row('command', 'Ctrl + Alt + Del', () => chord(['ControlLeft', 'AltLeft'], 'Delete'));

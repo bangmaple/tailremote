@@ -10,6 +10,8 @@ struct Ask: Identifiable, Equatable {
         let options: [String]
         let details: [String]
         let many: Bool
+
+        func numbered(_ index: Int) -> String { "\(index + 1). \(AIWatch.plain(options[index], 200) ?? "?")" }
     }
 
     let id: String
@@ -22,14 +24,23 @@ struct Ask: Identifiable, Equatable {
 
     /// The choices that fit on the notification. None when the person has to read or choose more.
     var quick: [String] {
-        guard questions.count == 1, !questions[0].many, questions[0].options.count <= 4 else { return [] }
+        guard questions.count == 1, !questions[0].many, questions[0].options.count <= 4, Ask.fits(questions[0].text),
+              questions[0].options.allSatisfy({ $0.count <= 60 }) else { return [] }
         return questions[0].options
     }
-    /// Short and on one line, so the notification hides nothing.
-    var allowsQuickly: Bool { questions.isEmpty && !cut && text.count <= 150 && !text.contains("\n") }
+    var allowsQuickly: Bool { questions.isEmpty && !cut && Ask.fits(summary) }
 
+    /// iOS leaves out what follows 256 characters, without a sign, so longer text offers no answers there.
+    private static func fits(_ text: String) -> Bool { text.utf8.count <= 240 && text.filter { $0 == "\n" }.count < 8 }
+
+    /// Without empty lines, which could push the end out of sight.
     var summary: String {
-        questions.isEmpty ? "\(tool): \(text)" : questions.map { AIWatch.plain($0.text, 2000, lines: true) ?? "" }.joined(separator: "\n")
+        if questions.isEmpty {
+            return "\(tool): " + text.split(separator: "\n").filter { !$0.allSatisfy(\.isWhitespace) }.joined(separator: "\n")
+        }
+        return questions.map { question in
+            ([AIWatch.plain(question.text, 2000, lines: true) ?? ""] + question.options.indices.map(question.numbered)).joined(separator: "\n")
+        }.joined(separator: "\n")
     }
 
     static func parse(_ data: Data) -> (key: String, asks: [Ask])? {
@@ -62,9 +73,26 @@ final class AskWatch: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
     enum Tap { case ai, ask }
 
+    struct Waiting: Identifiable {
+        let computer: Computer
+        let ask: Ask
+        var id: String { ask.id }
+    }
+
     @Published private(set) var asks: [String: [Ask]] = [:]
     /// The kind of notification the person tapped.
     @Published var tapped: Tap?
+    /// The question whose notification was tapped. It may arrive only after the app has started.
+    @Published var wanted: String?
+    var waiting: Waiting? {
+        guard let wanted else { return nil }
+        for (id, list) in asks {
+            if let ask = list.first(where: { $0.id == wanted }), let computer = SavedComputers.load().first(where: { $0.id == id }) {
+                return Waiting(computer: computer, ask: ask)
+            }
+        }
+        return nil
+    }
     /// The Devices screen is on display, so a new question needs no notification.
     var onDevices = true
 
@@ -204,11 +232,15 @@ final class AskWatch: NSObject, ObservableObject, UNUserNotificationCenterDelega
             content.threadIdentifier = computer
             content.userInfo = ["computer": computer, "ask": ask.id, "question": ask.questions.first?.text ?? "", "options": ask.quick]
             var actions: [UNNotificationAction] = ask.quick.enumerated().map { index, label in
-                UNNotificationAction(identifier: "option\(index)", title: AIWatch.plain(label, 60) ?? "?", options: .authenticationRequired)
+                UNNotificationAction(identifier: "option\(index)", title: "\(index + 1). \(AIWatch.plain(label, 60) ?? "?")", options: .authenticationRequired)
+            }
+            if !ask.quick.isEmpty {
+                actions.append(UNTextInputNotificationAction(identifier: "other", title: AIWatch.localized("Other answer"), options: .authenticationRequired,
+                                                             textInputButtonTitle: AIWatch.localized("Send"), textInputPlaceholder: ""))
             }
             if ask.allowsQuickly {
-                actions = [UNNotificationAction(identifier: "allow", title: AIWatch.localized("Allow"), options: .authenticationRequired),
-                           UNNotificationAction(identifier: "deny", title: AIWatch.localized("Deny"), options: [.authenticationRequired, .destructive])]
+                actions = [UNNotificationAction(identifier: "allow", title: AIWatch.localized("Yes"), options: .authenticationRequired),
+                           UNNotificationAction(identifier: "deny", title: AIWatch.localized("No"), options: [.authenticationRequired, .destructive])]
             }
             content.categoryIdentifier = ask.id
             categories = categories.suffix(31) + [UNNotificationCategory(identifier: ask.id, actions: actions, intentIdentifiers: [])]
@@ -282,7 +314,13 @@ final class AskWatch: NSObject, ObservableObject, UNUserNotificationCenterDelega
         case let action where action.hasPrefix("option"):
             guard let index = Int(action.dropFirst(6)), options.indices.contains(index) else { return }
             body = ["allow": true, "answers": [info["question"] as? String ?? "": options[index]]]
-        default: tapped = .ask
+        case "other":
+            let typed = (response as? UNTextInputNotificationResponse)?.userText.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !typed.isEmpty else { return }
+            body = ["allow": true, "answers": [info["question"] as? String ?? "": typed]]
+        default:
+            wanted = ask
+            tapped = .ask
         }
         guard let body else { return }
         await deliver(id, ask, body, name: response.notification.request.content.title)
@@ -308,6 +346,7 @@ struct AskView: View {
     /// The buttons lag half a second, so a tap meant for what was there before cannot answer.
     @State private var armed = false
     @State private var picked: [Int: Set<Int>] = [:]
+    @State private var typed: [Int: String] = [:]
 
     private var single: Bool { ask.questions.count == 1 && !ask.questions[0].many }
 
@@ -328,20 +367,21 @@ struct AskView: View {
             }
             ForEach(ask.questions.indices, id: \.self) { number in choices(number) }
             HStack {
-                Button { answer(["allow": false]) } label: { Text("Deny").frame(maxWidth: .infinity, minHeight: 28) }
+                Button { answer(["allow": false]) } label: { Text(ask.questions.isEmpty ? "No" : "Deny").frame(maxWidth: .infinity, minHeight: 28) }
                     .accessibilityIdentifier("ask-deny")
                 if ask.questions.isEmpty {
-                    Button { answer(["allow": true]) } label: { Text("Allow").frame(maxWidth: .infinity, minHeight: 28) }
+                    Button { answer(["allow": true]) } label: { Text("Yes").frame(maxWidth: .infinity, minHeight: 28) }
                         .disabled(ask.cut)
                         .accessibilityIdentifier("ask-allow")
-                } else if !single {
+                } else if !single || !other(0).isEmpty {
                     Button(action: send) { Text("Send").frame(maxWidth: .infinity, minHeight: 28) }
-                        .disabled(ask.questions.indices.contains { picked[$0]?.isEmpty ?? true })
+                        .disabled(ask.questions.indices.contains { (picked[$0]?.isEmpty ?? true) && other($0).isEmpty })
                 }
             }
             .buttonStyle(.bordered)
         }
-        .disabled(!armed)
+        // Not .disabled: that would close the keyboard whenever another question arrives.
+        .allowsHitTesting(armed)
         .padding(.vertical, 4)
         .task(id: order) {
             armed = false
@@ -359,7 +399,7 @@ struct AskView: View {
                 Button { pick(number, index) } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: AIWatch.plain(question.options[index], 200) ?? "?").font(.subheadline.weight(.medium))
+                            Text(verbatim: question.numbered(index)).font(.subheadline.weight(.medium))
                             if let detail = AIWatch.plain(question.details[index], 500) {
                                 Text(verbatim: detail).font(.footnote).foregroundStyle(.secondary)
                             }
@@ -373,14 +413,22 @@ struct AskView: View {
                 .buttonStyle(.bordered)
                 .accessibilityAddTraits(chosen ? .isSelected : [])
             }
+            TextField("Other answer", text: Binding(get: { typed[number] ?? "" }, set: {
+                typed[number] = $0
+                if !question.many && !$0.isEmpty { picked[number] = [] }
+            }), axis: .vertical)
+            .textFieldStyle(.roundedBorder)
         }
     }
+
+    private func other(_ number: Int) -> String { (typed[number] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func pick(_ number: Int, _ index: Int) {
         if ask.questions[number].many {
             picked[number, default: []].formSymmetricDifference([index])
         } else {
             picked[number] = [index]
+            typed[number] = nil
             if single { send() }
         }
     }
@@ -388,7 +436,7 @@ struct AskView: View {
     private func send() {
         var answers: [String: Any] = [:]
         for (number, question) in ask.questions.enumerated() {
-            let labels = (picked[number] ?? []).sorted().map { question.options[$0] }
+            let labels = (picked[number] ?? []).sorted().map { question.options[$0] } + (other(number).isEmpty ? [] : [other(number)])
             answers[question.text] = question.many ? labels : labels.first ?? ""
         }
         answer(["allow": true, "answers": answers])

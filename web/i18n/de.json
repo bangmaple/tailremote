@@ -96,6 +96,7 @@
   "aiControl.failed": "Das hat nicht funktioniert. Versuchen Sie es erneut.",
   "bar.typeClipboard": "Text der Zwischenablage tippen",
   "bar.clipboardEmpty": "Die Zwischenablage enthält keinen Text.",
+  "bar.nothingToPaste": "Die Zwischenablage ist leer oder nicht lesbar.",
   "bar.lock": "Bildschirm sperren",
   "bar.resetView": "Ansicht zurücksetzen",
   "bar.refresh": "Bild aktualisieren",

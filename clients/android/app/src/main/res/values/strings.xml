@@ -61,6 +61,9 @@
     <string name="disconnect">Disconnect</string>
     <string name="connected">Connected</string>
     <string name="open">Open</string>
+    <string name="yes">Yes</string>
+    <string name="no">No</string>
+    <string name="ask_other">Other answer</string>
     <string name="ask_channel">Agent questions</string>
     <string name="ask_about">Notifies you when an agent waits for you, also after you close the app. Uses some battery.</string>
     <string name="ask_running">Waiting for agent questions</string>
@@ -69,4 +72,6 @@
     <string name="ask_cut">Too long to allow from here. Open the terminal.</string>
     <string name="ask_all">Answer every question first.</string>
     <string name="send">Send</string>
+    <string name="ask_sent">Answer sent</string>
+    <string name="picture_too_big">The picture is larger than 20 MB.</string>
 </resources>

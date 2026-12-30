@@ -116,6 +116,7 @@ const EN_DICT = {
   "aiControl.failed": "That did not work. Try again.",
   "bar.typeClipboard": "Type clipboard text",
   "bar.clipboardEmpty": "The clipboard has no text.",
+  "bar.nothingToPaste": "The clipboard is empty or cannot be read.",
   "bar.lock": "Lock screen",
   "bar.resetView": "Reset view",
   "bar.refresh": "Refresh picture",

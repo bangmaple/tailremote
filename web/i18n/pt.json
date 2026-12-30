@@ -96,6 +96,7 @@
   "aiControl.failed": "Não funcionou. Tente novamente.",
   "bar.typeClipboard": "Digitar o texto da área de transferência",
   "bar.clipboardEmpty": "A área de transferência não tem texto.",
+  "bar.nothingToPaste": "A área de transferência está vazia ou não pode ser lida.",
   "bar.lock": "Bloquear tela",
   "bar.resetView": "Redefinir visualização",
   "bar.refresh": "Atualizar imagem",

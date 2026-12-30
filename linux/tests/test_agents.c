@@ -20,6 +20,7 @@
 #define B "bbbbbbbb-0000-4000-8000-000000000002"
 #define L "cccccccc-0000-4000-8000-000000000003"
 #define WIDE "eeeeeeee-0000-4000-8000-000000000005"
+#define D "ffffffff-0000-4000-8000-000000000006"
 #define BIG "dddddddd-0000-4000-8000-000000000004"
 
 static char home[] = "/tmp/tr-agents-XXXXXX";
@@ -50,14 +51,14 @@ static tr_jv_t *take(tr_jb_t *jb) {
 static tr_jv_t *messages(const char *id, uint64_t before) {
     tr_jb_t jb;
     tr_jb_init(&jb, 256);
-    assert(tr_agents_write_messages(&jb, home, id, before, 0) == 200);
+    assert(tr_agents_write_messages(&jb, home, id, "", before, 0) == 200);
     return take(&jb);
 }
 
 static int status_of(const char *id) {
     tr_jb_t jb;
     tr_jb_init(&jb, 256);
-    int r = tr_agents_write_messages(&jb, home, id, 0, 0);
+    int r = tr_agents_write_messages(&jb, home, id, "", 0, 0);
     tr_jb_free(&jb);
     return r;
 }
@@ -216,6 +217,83 @@ static void test_window(const char *path) {
 }
 
 /* A stand-in "claude" that echoes what it gets, on a tmux server below the test home. */
+static tr_jv_t *tools(const char *agent, const char *from) {
+    tr_jb_t jb;
+    tr_jb_init(&jb, 256);
+    assert(tr_agents_write_tools(&jb, home, D, agent, from) == 200);
+    return take(&jb);
+}
+
+/* The commands behind "Used Bash", the model line, and the agents a running conversation started. */
+static void test_details(void) {
+    static const char first[] = "{\"type\":\"user\",\"message\":{\"content\":\"go\"}}\n";
+    char text[2048], from[64];
+    snprintf(text, sizeof(text), "%s"
+             "{\"type\":\"assistant\",\"effort\":\"high\",\"message\":{\"model\":\"claude-x\",\"usage\":{\"input_tokens\":3,"
+             "\"cache_creation_input_tokens\":40,\"cache_read_input_tokens\":500,\"output_tokens\":9},\"content\":["
+             "{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls -la\",\"description\":\"List\"}},"
+             "{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"/a\"}}]}}\n", first);
+    put(".claude/projects/p/" D ".jsonl", text);
+    assert(mkdir(at(".claude/cache"), 0700) == 0 && mkdir(at(".claude/cache/model-catalog"), 0700) == 0);
+    put(".claude/cache/model-catalog/x-cc.json", "{\"catalog\":{\"config\":{\"models\":[{\"id\":\"claude-x\",\"name\":\"X 1\","
+        "\"runtime\":{\"max_input_tokens\":1000}}]}}}");
+    tr_jv_t *v = messages(D, 0);
+    assert(!strcmp(field(v, "model"), "X 1") && !strcmp(field(v, "effort"), "high"));
+    assert(tr_jv_i64(tr_jv_get(v, "context"), 0) == 543 && tr_jv_i64(tr_jv_get(v, "window"), 0) == 1000);
+    int64_t second = tr_jv_i64(tr_jv_get(tr_jv_at(tr_jv_get(v, "messages"), 1), "at"), 0);
+    assert(second == (int64_t)sizeof(first) - 1);
+    tr_json_free(v);
+
+    /* The second one is a repeat and is left out. */
+    snprintf(from, sizeof(from), "%d,%d", (int)second, (int)second);
+    v = tools("", from);
+    const tr_jv_t *list = tr_jv_get(v, "tools");
+    assert(tr_jv_len(list) == 2 && !strcmp(field(tr_jv_at(list, 0), "text"), "ls -la") && !strcmp(field(tr_jv_at(list, 1), "name"), "Read"));
+    tr_json_free(v);
+    /* Offsets inside a record or past the end give nothing. */
+    snprintf(from, sizeof(from), "%d,,999999999,18446744073709551615,99999999999999999999999", (int)second + 5);
+    v = tools("", from);
+    assert(tr_jv_len(tr_jv_get(v, "tools")) == 0);
+    tr_json_free(v);
+
+    assert(mkdir(at(".claude/projects/p/" D), 0700) == 0 && mkdir(at(".claude/projects/p/" D "/subagents"), 0700) == 0);
+    const char record[] = "{\"type\":\"user\",\"isSidechain\":true,\"message\":{\"content\":\"work\"}}\n";
+    put(".claude/projects/p/" D "/subagents/agent-a1.jsonl", record);
+    put(".claude/projects/p/" D "/subagents/agent-a1.meta.json", "{\"agentType\":\"Explore\",\"description\":\"Look\"}");
+    put(".claude/projects/p/" D "/subagents/agent-a2.jsonl", record);
+    put(".claude/projects/p/" D "/subagents/agent-a2.meta.json", "{\"description\":\"Done\",\"finished\":true}");
+    assert(symlink("/etc/passwd", at(".claude/projects/p/" D "/subagents/agent-a3.jsonl")) == 0);
+    char stat[1024] = "", json[512], *save = NULL;
+    FILE *f = fopen("/proc/self/stat", "r");
+    assert(f && fgets(stat, sizeof(stat), f) && fclose(f) == 0);
+    char *p = strtok_r(strrchr(stat, ')') + 1, " ", &save);
+    for (int i = 3; i < 22; ++i) p = strtok_r(NULL, " ", &save);
+    snprintf(json, sizeof(json), "{\"pid\":%d,\"procStart\":\"%s\",\"sessionId\":\"" D "\",\"status\":\"busy\",\"startedAt\":%lld}",
+             getpid(), p, (long long)(time(NULL) - 5) * 1000);
+    put(".claude/sessions/8.json", json);
+    tr_jb_t jb;
+    tr_jb_init(&jb, 256);
+    assert(tr_agents_write_subagents(&jb, home, D) == 200);
+    v = take(&jb);
+    list = tr_jv_get(v, "agents");
+    assert(tr_jv_len(list) == 1 && !strcmp(field(tr_jv_at(list, 0), "id"), "a1") && !strcmp(field(tr_jv_at(list, 0), "title"), "Look"));
+    tr_json_free(v);
+    assert(unlink(at(".claude/sessions/8.json")) == 0);
+
+    const struct { const char *agent; int status; } reads[] = {{"a1", 200}, {"a3", 404}, {"a9", 404}, {"../a1", 400}, {"a1.jsonl", 400}};
+    for (size_t i = 0; i < sizeof(reads) / sizeof(*reads); ++i) {
+        tr_jb_init(&jb, 256);
+        assert(tr_agents_write_messages(&jb, home, D, reads[i].agent, 0, 0) == reads[i].status);
+        if (reads[i].status == 200) {
+            v = take(&jb);
+            assert(!strcmp(field(tr_jv_at(tr_jv_get(v, "messages"), 0), "text"), "work"));
+            tr_json_free(v);
+        } else tr_jb_free(&jb);
+    }
+    snprintf(json, sizeof(json), "rm -rf '%s' '%s'", at(".claude/projects/p/" D), at(".claude/projects/p/" D ".jsonl"));
+    assert(system(json) == 0);
+}
+
 static void test_terminal(void) {
     assert(setenv("TMUX_TMPDIR", home, 1) == 0 && unsetenv("INVOCATION_ID") == 0 && unsetenv("TMUX") == 0);
     assert(mkdir(at("fake"), 0700) == 0);
@@ -494,12 +572,14 @@ int main(int argc, char **argv) {
     assert(!strcmp(field(typed, "text"), "typed") && !strcmp(field(typed, "role"), "user"));
     tr_jb_t same;
     tr_jb_init(&same, 256);
-    assert(tr_agents_write_messages(&same, home, B, 0, (uint64_t)tr_jv_i64(tr_jv_get(v, "size"), 0)) == 200);
+    assert(tr_agents_write_messages(&same, home, B, "", 0, (uint64_t)tr_jv_i64(tr_jv_get(v, "size"), 0)) == 200);
     tr_jv_t *nothing = take(&same);
     assert(!tr_jv_get(nothing, "messages") && !strcmp(field(nothing, "status"), "closed"));
     tr_json_free(nothing);
     assert(!strcmp(tr_jv_str(tr_jv_at(tr_jv_get(m, "tools"), 0), ""), "Bash"));
+    assert(tr_jv_i64(tr_jv_get(m, "at"), -1) == 0 && !tr_jv_get(v, "model"));
     tr_json_free(v);
+    test_details();
 
     assert(symlink("/etc/passwd", at(".claude/projects/p/" L ".jsonl")) == 0);
     assert(status_of(L) == 404 && status_of("../../x") == 400);

@@ -46,6 +46,10 @@
         <button id="terminal" type="button" hidden>Terminal</button>
         <button id="more" class="iconButton" type="button" aria-label="More" aria-haspopup="dialog" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5h.01M12 12h.01M12 19h.01"/></svg></button>
       </header>
+      <div id="info" hidden>
+        <p id="model"></p>
+        <div id="agents" role="group" aria-label="Subagents" hidden></div>
+      </div>
       <div id="voiceBar" hidden>
         <button id="voiceState" type="button" aria-live="polite"></button>
         <select id="language" name="language" aria-label="Voice language"><option value="vi-VN">Tiếng Việt</option><option value="en-US">English</option></select>
@@ -58,7 +62,11 @@
       <form id="composer" hidden>
         <p id="askHint" role="status"></p>
         <p id="sendState" role="status"></p>
-        <textarea id="message" name="message" rows="1" placeholder="Message the agent" aria-label="Message the agent" autocomplete="off" required></textarea>
+        <div id="files" hidden></div>
+        <textarea id="message" name="message" rows="1" placeholder="Message the agent" aria-label="Message the agent" autocomplete="off"></textarea>
+        <input id="picker" name="files" type="file" multiple hidden>
+        <button id="attach" class="iconButton" type="button" aria-label="Add files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></button>
+        <button id="paste" class="iconButton" type="button" aria-label="Paste"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2h6a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2M12 10v7M9 14l3 3 3-3"/></svg></button>
         <button id="mic" class="iconButton" type="button" aria-label="Voice" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19v3M19 10v2a7 7 0 0 1-14 0v-2M12 2a3 3 0 0 1 3 3v7a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3z"/></svg></button>
         <button class="primary" type="submit">Send</button>
       </form>

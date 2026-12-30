@@ -240,6 +240,8 @@ void tr_host_handle_devices(tr_host_t *host, tailhttp_conn_t *conn, const tailht
 /* tr_host_agents.c */
 void tr_host_handle_monitor(tailhttp_conn_t *conn, const tailhttp_req_t *req);
 void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req, const char *cors);
+/* The body of this route is a file, so it is read as it arrives. */
+bool tr_host_is_agent_file(const char *path);
 
 /* tr_host.c */
 uint64_t tr_host_now_ms(void);
@@ -319,6 +321,8 @@ void tr_host_handle_drop_target(tr_host_t *host, tailhttp_conn_t *conn, const ta
 /* off: the TR_OFF_* switches of the host and of the caller's device. */
 void tr_host_handle_clipboard(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req, unsigned off);
 void tr_host_handle_upload(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
+/* Saves the request's body in Downloads. `path` gets where. */
+bool tr_host_save_download(tr_host_t *host, tailhttp_conn_t *conn, const char *filename, char *path, size_t cap);
 
 void tr_host_media_cursor_shape(tr_session_t *s, uint8_t shape);
 

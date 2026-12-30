@@ -96,6 +96,7 @@
   "aiControl.failed": "操作失败，请重试。",
   "bar.typeClipboard": "输入剪贴板文本",
   "bar.clipboardEmpty": "剪贴板中没有文本。",
+  "bar.nothingToPaste": "剪贴板为空或无法读取。",
   "bar.lock": "锁定屏幕",
   "bar.resetView": "重置视图",
   "bar.refresh": "刷新画面",

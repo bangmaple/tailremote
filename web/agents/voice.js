@@ -6,11 +6,10 @@ export function newReplies(messages, seen) {
   return messages.filter((m) => m.role !== 'user' && m.text && m.time > seen).map((m) => m.text);
 }
 
-/** Claude Code ends every question and permission prompt with "Esc to cancel", which may wrap. */
-export const asking = (screen) => /esctocancel/i.test(screen.split('\n').slice(-14).join('').replace(/\s|\x1b\[[0-9;]*m/g, ''));
-
 export function createVoice({ language, say, send, poll }) {
-  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  // This page can be a layer in the viewer. The phone apps give speech and the microphone to the top page only.
+  const home = window.parent ?? window;
+  const Recognition = home.SpeechRecognition || home.webkitSpeechRecognition;
   let on = false;
   let recognition = null;
   let pending = '';
@@ -66,26 +65,26 @@ export function createVoice({ language, say, send, poll }) {
   }
 
   function read(text) {
+    if (!home.speechSynthesis) return;
     speaking++;
     const mine = round;
     recognition?.abort();
-    const utterance = new SpeechSynthesisUtterance(text.replace(/```[\s\S]*?```/g, ' … ').slice(0, 1500));
+    const utterance = new home.SpeechSynthesisUtterance(text.replace(/```[\s\S]*?```/g, ' … ').slice(0, 1500));
     utterance.lang = language();
     utterance.onend = utterance.onerror = () => {
       if (mine !== round) return;
       speaking--;
       listen();
     };
-    window.speechSynthesis.speak(utterance);
+    home.speechSynthesis.speak(utterance);
   }
 
   async function watch(mine) {
     try {
-      const { messages, screen } = await poll();
+      const { messages, waits } = await poll();
       if (mine !== round) return;
       for (const text of newReplies(messages, seen)) read(text);
       seen = messages.reduce((latest, m) => (m.time > latest ? m.time : latest), seen);
-      const waits = asking(screen);
       if (waits && !warned) read('Claude is asking a question. Open the terminal and tap your answer.');
       warned = waits;
     } catch (error) {
@@ -102,18 +101,18 @@ export function createVoice({ language, say, send, poll }) {
     clearTimeout(sendTimer);
     clearTimeout(pollTimer);
     recognition?.abort();
-    window.speechSynthesis?.cancel();
+    home.speechSynthesis?.cancel();
   }
 
   return {
-    supported: Boolean(Recognition && window.speechSynthesis),
+    supported: Boolean(Recognition),
     get on() { return on; },
     async start() {
       on = true;
       warned = false;
       const mine = ++round;
       // Only what arrives from now on is read.
-      window.speechSynthesis.speak(new SpeechSynthesisUtterance(''));
+      home.speechSynthesis?.speak(new home.SpeechSynthesisUtterance(''));
       listen();
       const { messages } = await poll().catch(() => ({ messages: [] }));
       seen = messages.reduce((latest, m) => (m.time > latest ? m.time : latest), '');

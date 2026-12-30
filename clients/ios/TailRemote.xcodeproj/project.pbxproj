@@ -16,13 +16,14 @@
 		A1000000000000000000000A = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SWIFT_VERSION = 5.0; SWIFT_COMPILATION_MODE = wholemodule; }; name = Release; };
 		A1000000000000000000000B = {isa = XCBuildConfiguration; buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = TailRemote;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Sends your camera to the computer you control.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connects to your computer on the local network.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Sends your microphone to the computer you control.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Turns what you say into messages for an agent.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -34,13 +35,14 @@
 			}; name = Debug; };
 		A1000000000000000000000C = {isa = XCBuildConfiguration; buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = TailRemote;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Sends your camera to the computer you control.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connects to your computer on the local network.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Sends your microphone to the computer you control.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Turns what you say into messages for an agent.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";

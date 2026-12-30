@@ -15,8 +15,15 @@
 void tr_agents_write_list(tr_jb_t *jb, const char *home, const char *path);
 void tr_agents_write_sessions(tr_jb_t *jb, const char *home);
 /* `before` is the byte offset where the previous page began; 0 = newest. `seen` is the "size" of the last answer:
- * nothing new since then leaves out "messages". Returns 200, 400 or 404. */
-int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, uint64_t before, uint64_t seen);
+ * nothing new since then leaves out "messages". `agent` names a subagent of that conversation; "" = none.
+ * Returns 200, 400 or 404. */
+int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, const char *agent, uint64_t before, uint64_t seen);
+/* The tool calls of the messages whose "at" are in the comma separated list: {"tools":[{"name","text","cut"}]}. */
+int tr_agents_write_tools(tr_jb_t *jb, const char *home, const char *id, const char *agent, const char *at);
+/* The subagents that work now: {"agents":[{"id","title","model","effort","context","window"}]}. */
+int tr_agents_write_subagents(tr_jb_t *jb, const char *home, const char *id);
+/* Adds "text" and "cut": the command, else every argument. */
+void tr_agents_put_tool_text(tr_jb_t *jb, const char *tool, const tr_jv_t *input);
 bool tr_agents_valid_id(const char *id);
 bool tr_agents_has_profile(const char *home, const char *dir);
 bool tr_agents_find_program(const char *program, const char *path, char *out, size_t cap);

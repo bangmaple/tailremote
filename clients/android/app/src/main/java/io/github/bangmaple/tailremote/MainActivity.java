@@ -22,7 +22,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.SystemClock;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
+import android.util.Base64;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -61,7 +64,9 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
@@ -80,11 +85,18 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     private int INK = 0xFFF4F4F5;
     private int FAINT = 0xFFA1A1AA;
 
+    /** The largest picture that is read from the clipboard. */
+    private static final int MAX_PICTURE = 20 << 20;
+
     // WebView refuses clipboard reads, and plain http pages have no navigator.clipboard at all.
-    private static final String CLIPBOARD_SHIM =
+    private static final String SHIM =
             "Object.defineProperty(navigator,'clipboard',{configurable:true,value:{"
+                    + "read:async()=>{const p=TailRemoteApp.readPicture();const n=p.indexOf(',');"
+                    + "const type=p?p.slice(0,n):'text/plain';"
+                    + "const data=p?Uint8Array.from(atob(p.slice(n+1)),(c)=>c.charCodeAt(0)):TailRemoteApp.readText();"
+                    + "return data.length?[{types:[type],getType:async()=>new Blob([data],{type})}]:[];},"
                     + "readText:async()=>TailRemoteApp.readText(),"
-                    + "writeText:async(t)=>TailRemoteApp.writeText(String(t))}});";
+                    + "writeText:async(t)=>TailRemoteApp.writeText(String(t))}});" + Speech.SHIM;
 
     private FrameLayout root;
     /** The page on screen. The bridge reads it on its own thread. */
@@ -101,10 +113,17 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     /** The computer whose settings screen is open, so that Back returns to the list. */
     private boolean inDevice;
     private AiWatch ai;
+    private final Speech speech = new Speech(this, script -> {
+        if (web != null) web.evaluateJavascript(script, null);
+    });
     /** The Devices list while it is on screen, for the AI questions. */
     private Grid devices;
     /** When a question last appeared, moved or went away. */
     private long shifted;
+    /** The question whose notification was tapped, the one the dialog shows, and the dialog. */
+    private String wanted;
+    private String asked;
+    private AlertDialog asking;
     private float scale;
     private float mouseX;
     private float mouseY;
@@ -155,6 +174,8 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         ai = new AiWatch(this, this);
         scale = textScale();
         showAddress();
+        if (state == null) wanted = getIntent().getStringExtra("ask");
+        openAsk();
     }
 
     @Override
@@ -171,11 +192,43 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         super.onPause();
     }
 
+    @Override
+    protected void onStop() {
+        quiet();
+        super.onStop();
+    }
+
     /** A tapped notification leads to the questions; a session on screen stays. */
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (Intent.ACTION_VIEW.equals(intent.getAction()) && !inSession()) showAddress();
+        wanted = intent.getStringExtra("ask");
+        openAsk();
+    }
+
+    /** Shows the question whose notification was tapped, once it is here, and closes it when it is answered. */
+    private void openAsk() {
+        for (Computers.Computer computer : loadComputers()) {
+            String origin = Address.origin(computer.address);
+            for (Ask ask : AskService.asks(origin)) {
+                if (!ask.id.equals(wanted)) continue;
+                if (asking != null && asking.isShowing() && ask.id.equals(asked)) return;
+                if (asking != null) asking.dismiss();
+                asked = ask.id;
+                shifted = SystemClock.uptimeMillis();
+                LinearLayout whole = new LinearLayout(this);
+                whole.setOrientation(LinearLayout.VERTICAL);
+                showAsk(questionBox(whole, ask.id), origin, ask);
+                ScrollView scroll = new ScrollView(this);
+                scroll.setBackgroundColor(PAGE);
+                scroll.addView(whole);
+                asking = new AlertDialog.Builder(this).setView(scroll).setOnCancelListener(dialog -> wanted = null).show();
+                return;
+            }
+        }
+        if (asking != null) asking.dismiss();
+        asking = null;
     }
 
     private float textScale() {
@@ -221,6 +274,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     private void minimize() {
         if (web == null) return;
         leaveFullscreen();
+        quiet();
         root.removeView(web);
         tellMinimized(web, true);
         minimized.put(Address.origin(address), web);
@@ -622,20 +676,27 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         });
         box.addView(words(ask.name, FAINT));
         LinearLayout buttons = new LinearLayout(this);
-        buttons.addView(answerButton(getString(R.string.deny), () -> send.accept(Ask.verdict(false))));
+        buttons.addView(answerButton(getString(ask.questions.isEmpty() ? R.string.no : R.string.deny), () -> send.accept(Ask.verdict(false))));
         if (ask.questions.isEmpty()) {
             box.addView(words(ask.tool + "\n" + ask.text, INK));
             if (ask.cut) box.addView(words(getString(R.string.ask_cut), FAINT));
-            else buttons.addView(answerButton(getString(R.string.allow), () -> send.accept(Ask.verdict(true))));
+            else buttons.addView(answerButton(getString(R.string.yes), () -> send.accept(Ask.verdict(true))));
         } else if (ask.single()) {
             Ask.Question question = ask.questions.get(0);
             box.addView(words(Ask.lines(question.text), INK));
             for (int i = 0; i < question.labels.size(); i++) {
-                String body = ask.answers(List.of(List.of(i)));
+                String body = ask.answers(List.of(List.of(i)), List.of(""));
                 box.addView(answerButton(option(question, i), () -> send.accept(body)));
             }
+            EditText other = otherAnswer(box);
+            buttons.addView(answerButton(getString(R.string.send), () -> {
+                String typed = other.getText().toString().trim();
+                if (typed.isEmpty()) toast(getString(R.string.ask_all));
+                else send.accept(ask.answers(List.of(List.of()), List.of(typed)));
+            }));
         } else {
             List<List<CompoundButton>> choices = new ArrayList<>();
+            List<EditText> others = new ArrayList<>();
             for (Ask.Question question : ask.questions) {
                 box.addView(words(Ask.lines(question.text), INK));
                 LinearLayout group = question.many ? new LinearLayout(this) : new RadioGroup(this);
@@ -653,19 +714,41 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
                 }
                 box.addView(group);
                 choices.add(options);
+                EditText other = otherAnswer(box);
+                others.add(other);
+                if (group instanceof RadioGroup) {
+                    RadioGroup one = (RadioGroup) group;
+                    one.setOnCheckedChangeListener((g, id) -> {
+                        if (id != View.NO_ID) other.setText("");
+                    });
+                    other.addTextChangedListener(new TextWatcher() {
+                        @Override
+                        public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+
+                        @Override
+                        public void onTextChanged(CharSequence text, int start, int before, int count) {
+                            if (text.length() > 0) one.clearCheck();
+                        }
+
+                        @Override
+                        public void afterTextChanged(Editable text) {}
+                    });
+                }
             }
             buttons.addView(answerButton(getString(R.string.send), () -> {
                 List<List<Integer>> picked = new ArrayList<>();
+                List<String> typed = new ArrayList<>();
                 for (List<CompoundButton> options : choices) {
+                    typed.add(others.get(typed.size()).getText().toString().trim());
                     List<Integer> chosen = new ArrayList<>();
                     for (int i = 0; i < options.size(); i++) if (options.get(i).isChecked()) chosen.add(i);
-                    if (chosen.isEmpty()) {
+                    if (chosen.isEmpty() && typed.get(picked.size()).isEmpty()) {
                         toast(getString(R.string.ask_all));
                         return;
                     }
                     picked.add(chosen);
                 }
-                send.accept(ask.answers(picked));
+                send.accept(ask.answers(picked, typed));
             }));
         }
         box.addView(buttons);
@@ -673,7 +756,19 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
 
     private static String option(Ask.Question question, int index) {
         String detail = Ai.clean(question.details.get(index), 300);
-        return Ai.clean(question.labels.get(index), 200) + (detail.isEmpty() ? "" : "\n" + detail);
+        return question.numbered(index) + (detail.isEmpty() ? "" : "\n" + detail);
+    }
+
+    private EditText otherAnswer(LinearLayout box) {
+        EditText field = new EditText(this);
+        field.setHint(R.string.ask_other);
+        field.setTextColor(INK);
+        field.setHintTextColor(FAINT);
+        field.setTextSize(14);
+        field.setMinHeight(dp(48));
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        box.addView(field, new LinearLayout.LayoutParams(-1, -2));
+        return field;
     }
 
     private LinearLayout questionBox(LinearLayout whole, String id) {
@@ -734,6 +829,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
 
     @Override
     public void changed(String origin) {
+        openAsk();
         if (devices == null) return;
         for (int i = 0; i < devices.getChildCount(); i++) {
             View whole = devices.getChildAt(i);
@@ -961,8 +1057,14 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         web.requestFocus();
     }
 
+    private void quiet() {
+        speech.mute();
+        speech.hush();
+    }
+
     private void closeWeb() {
         leaveFullscreen();
+        quiet();
         devices = null;
         root.removeAllViews();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -974,8 +1076,10 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
 
     @Override
     protected void onDestroy() {
+        if (asking != null) asking.dismiss();
         closeWeb();
         minimized.values().forEach(WebView::destroy);
+        speech.close();
         ai.close();
         super.onDestroy();
     }
@@ -1029,6 +1133,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     public void onRequestPermissionsResult(int code, String[] names, int[] results) {
         super.onRequestPermissionsResult(code, names, results);
         if (code == ASK_MEDIA) answerMedia();
+        if (code == Speech.ASK_SPEECH) speech.permitted(results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED);
         if (code == AiWatch.ASK_NOTIFY) ai.say();
     }
 
@@ -1081,6 +1186,58 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
             if (web != page) return;
             getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("TailRemote", text));
         }
+
+        /** "image/png,<base64>", or nothing when the clipboard holds no picture. */
+        @JavascriptInterface
+        public String readPicture() {
+            if (web != page) return "";
+            ClipData clip = getSystemService(ClipboardManager.class).getPrimaryClip();
+            Uri uri = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).getUri();
+            if (uri == null || !"content".equals(uri.getScheme())) return "";
+            String type = getContentResolver().getType(uri);
+            if (type == null || !type.matches("image/[a-zA-Z0-9.+-]+")) return "";
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) return "";
+                ByteArrayOutputStream all = new ByteArrayOutputStream();
+                byte[] part = new byte[65536];
+                for (int n; (n = in.read(part)) > 0; ) {
+                    all.write(part, 0, n);
+                    if (all.size() > MAX_PICTURE) {
+                        runOnUiThread(() -> toast(getString(R.string.picture_too_big)));
+                        return "";
+                    }
+                }
+                return type + "," + Base64.encodeToString(all.toByteArray(), Base64.NO_WRAP);
+            } catch (IOException | SecurityException e) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public void listen(int id, String lang) {
+            onPage(() -> speech.listen(id, lang));
+        }
+
+        @JavascriptInterface
+        public void mute() {
+            onPage(speech::mute);
+        }
+
+        @JavascriptInterface
+        public void speak(int id, String text, String lang) {
+            onPage(() -> speech.speak(id, text, lang));
+        }
+
+        @JavascriptInterface
+        public void hush() {
+            onPage(speech::hush);
+        }
+
+        private void onPage(Runnable act) {
+            runOnUiThread(() -> {
+                if (web == page) act.run();
+            });
+        }
     }
 
     private final class Pages extends WebViewClient {
@@ -1110,13 +1267,13 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
 
         @Override
         public void onPageStarted(WebView view, String url, Bitmap icon) {
-            view.evaluateJavascript(CLIPBOARD_SHIM + defaults, null);
+            view.evaluateJavascript(SHIM + defaults, null);
             defaults = "";
         }
 
         @Override
         public void onPageFinished(WebView view, String url) {
-            view.evaluateJavascript(CLIPBOARD_SHIM, null);
+            view.evaluateJavascript(SHIM, null);
             if (view != web) tellMinimized(view, true);
         }
 

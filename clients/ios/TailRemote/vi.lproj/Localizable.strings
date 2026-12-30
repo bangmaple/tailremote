@@ -70,6 +70,9 @@
 "Agent questions" = "Câu hỏi từ agent";
 "Notifies you when an agent waits for you, also while the app is in the background. Uses some battery." = "Báo khi agent chờ bạn, cả khi ứng dụng chạy nền. Tốn thêm chút pin.";
 "Send" = "Gửi";
+"Yes" = "Có";
+"No" = "Không";
+"Other answer" = "Câu trả lời khác";
 "Too long to allow from here. Open the terminal." = "Quá dài để duyệt tại đây. Hãy mở terminal.";
 "The answer did not arrive. Try again." = "Câu trả lời chưa tới nơi. Hãy thử lại.";
 "This was answered already. Your answer was not used." = "Câu này đã được trả lời rồi. Câu trả lời của bạn không được dùng.";

@@ -96,6 +96,7 @@
   "aiControl.failed": "うまくいきませんでした。もう一度お試しください。",
   "bar.typeClipboard": "クリップボードの文字を入力",
   "bar.clipboardEmpty": "クリップボードに文字がありません。",
+  "bar.nothingToPaste": "クリップボードが空か、読み取れません。",
   "bar.lock": "画面をロック",
   "bar.resetView": "表示をリセット",
   "bar.refresh": "画像を更新",

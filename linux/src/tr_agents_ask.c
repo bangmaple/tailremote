@@ -168,7 +168,7 @@ static const char *main_text(const char *tool, const tr_jv_t *input) {
 }
 
 /* What the person decides about, in full: the main text, else every argument. */
-static void put_text(tr_jb_t *jb, const char *tool, const tr_jv_t *input) {
+void tr_agents_put_tool_text(tr_jb_t *jb, const char *tool, const tr_jv_t *input) {
     const char *text = main_text(tool, input);
     char *json = NULL;
     if (!text[0]) {
@@ -235,7 +235,7 @@ bool tr_agents_write_asks(tr_jb_t *jb, const char *seen) {
                 tr_jb_key(jb, "questions");
                 put_value(jb, tr_jv_get(input, "questions"));
             } else {
-                put_text(jb, tool, input);
+                tr_agents_put_tool_text(jb, tool, input);
             }
             tr_jb_obj_end(jb);
         }

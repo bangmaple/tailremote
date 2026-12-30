@@ -167,7 +167,7 @@ static void auth_clear_all_failures_locked(tr_host_t *host) {
 
 static bool host_is_streaming(const tailhttp_req_t *req, void *userdata) {
     (void)userdata;
-    return strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/files/upload") == 0;
+    return strcmp(req->method, "POST") == 0 && (strcmp(req->path, "/api/files/upload") == 0 || tr_host_is_agent_file(req->path));
 }
 
 static void host_on_direct_request(tailhttp_conn_t *conn, const tailhttp_req_t *req, void *userdata);
@@ -398,7 +398,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
         char preflight[1500];
         snprintf(preflight, sizeof(preflight),
                  "%sAccess-Control-Allow-Methods: GET, POST\r\n"
-                 "Access-Control-Allow-Headers: Content-Type, X-TailRemote\r\n"
+                 "Access-Control-Allow-Headers: Content-Type, X-Filename, X-TailRemote\r\n"
                  "Access-Control-Allow-Private-Network: true\r\n", cors);
         tailhttp_send_bytes(conn, 204, "text/plain", "", 0, preflight);
         return;

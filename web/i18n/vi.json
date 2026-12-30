@@ -96,6 +96,7 @@
   "aiControl.failed": "Không thực hiện được. Hãy thử lại.",
   "bar.typeClipboard": "Gõ nội dung bộ nhớ tạm",
   "bar.clipboardEmpty": "Bộ nhớ tạm không có chữ.",
+  "bar.nothingToPaste": "Bộ nhớ tạm trống hoặc không đọc được.",
   "bar.lock": "Khoá màn hình",
   "bar.resetView": "Đặt lại khung nhìn",
   "bar.refresh": "Làm mới hình",

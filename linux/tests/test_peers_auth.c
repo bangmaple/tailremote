@@ -56,6 +56,10 @@ void tr_host_teardown_session_resources(tr_session_t *s) { (void)s; }
 int tr_capture_list_displays_cached(tr_display_t *out, int max_out) { (void)out; (void)max_out; return 0; }
 tr_capture_backend_t tr_capture_detect_backend(void) { return TR_CAPTURE_BACKEND_NONE; }
 bool tr_capture_display_hdr(const tr_display_t *display) { (void)display; return false; }
+bool tr_host_save_download(tr_host_t *host, tailhttp_conn_t *conn, const char *filename, char *path, size_t cap) {
+    (void)host; (void)conn; (void)filename;
+    return snprintf(path, cap, "/home/me/Downloads/a.png") > 0;
+}
 bool tr_stylus_uinput_available(void) { return false; }
 void tr_stylus_uinput_close(tr_stylus_uinput_t *st, tr_input_t *in) { (void)st; (void)in; }
 void tr_capture_request_settle(tr_capture_t *cap) { (void)cap; }
@@ -527,6 +531,15 @@ int main(void) {
                 {true, false, true, "GET", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/messages?before=x", 400},
                 {true, false, true, "GET", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/messages?seen=x", 400},
                 {true, false, true, "GET", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/messages", 404},
+                {true, false, true, "GET", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/messages?agent=../x", 400},
+                {true, false, true, "GET", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/tools", 400},
+                {true, false, true, "GET", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/tools?at=0", 404},
+                {true, false, true, "GET", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/agents", 200},
+                {false, false, true, "GET", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/agents", 403},
+                {true, false, true, "POST", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/file", 200},
+                {false, false, true, "POST", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/file", 403},
+                {true, false, false, "POST", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/file", 403},
+                {true, true, true, "POST", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/file", 403},
                 {true, false, true, "POST", "/api/agents/sessions", 400},
                 {true, false, true, "GET", "/api/agents/asks", 200},
                 {true, false, true, "GET", "/api/agents/asks?wait=61", 400},
@@ -542,6 +555,7 @@ int main(void) {
                 {false, false, false, "GET", "/settings/", 200},
             };
             snprintf(host->web_dir, sizeof(host->web_dir), "%s", TR_TEST_WEB_DIR);
+            unsigned off = atomic_exchange(&host->server_off, 0);
             for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
                 atomic_store(&host->server_agents, cases[i].on);
                 uint16_t port = cases[i].direct ? direct_port : main_port;
@@ -558,6 +572,11 @@ int main(void) {
             }
             /* A page listed in the settings reaches the agent routes across origins, and nothing else. */
             atomic_store(&host->server_agents, true);
+            atomic_store(&host->server_off, TR_OFF_FILES);
+            char refused[256];
+            assert(ai_request(host, main_port, false, "POST", "/api/agents/sessions/aaaaaaaa-0000-4000-8000-000000000001/file", true, "x",
+                              refused, sizeof(refused)) == 403);
+            atomic_store(&host->server_off, off);
             pthread_mutex_lock(&host->mu);
             snprintf(host->agents_origins, sizeof(host->agents_origins), "https://other.example");
             pthread_mutex_unlock(&host->mu);

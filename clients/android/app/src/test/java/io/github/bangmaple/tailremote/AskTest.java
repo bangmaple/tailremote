@@ -32,9 +32,15 @@ public class AskTest {
                 + "{\"question\":\"Which?\",\"options\":[{\"label\":\"Red\"},{\"label\":\"Blue\"}]},"
                 + "{\"question\":\"Parts?\",\"multiSelect\":true,\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}]").get(0);
         assertFalse(ask.single());
-        JSONObject answers = new JSONObject(ask.answers(List.of(List.of(1), List.of(0, 1)))).getJSONObject("answers");
+        String one = "\"tool\":\"AskUserQuestion\",\"questions\":[{\"question\":\"%s\",\"options\":[{\"label\":\"Red\"}]}]";
+        assertTrue(parse(String.format(one, "Which?")).get(0).answersQuickly());
+        assertFalse(parse(String.format(one, "a".repeat(241))).get(0).answersQuickly());
+        JSONObject answers = new JSONObject(ask.answers(List.of(List.of(1), List.of(0, 1)), List.of("", "C"))).getJSONObject("answers");
         assertEquals("Blue", answers.getString("Which?"));
-        assertEquals("[\"A\",\"B\"]", answers.getJSONArray("Parts?").toString());
+        assertEquals("[\"A\",\"B\",\"C\"]", answers.getJSONArray("Parts?").toString());
+        assertEquals("Which?\n1. Red\n2. Blue\nParts?\n1. A\n2. B", ask.summary());
+        answers = new JSONObject(ask.answers(List.of(List.of(), List.of(0)), List.of("Green", ""))).getJSONObject("answers");
+        assertEquals("Green", answers.getString("Which?"));
     }
 
     @Test

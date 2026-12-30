@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -19,6 +20,9 @@
 #define PAGE_MESSAGES 50
 #define MAX_TEXT (16u << 10)
 #define ID_LEN 36
+#define MAX_AGENTS 32
+#define MAX_TOOL_MESSAGES 50
+#define AGENT_QUIET_S (30 * 60)
 
 typedef struct {
     char dir[NAME_MAX + 1];
@@ -27,6 +31,7 @@ typedef struct {
 typedef struct {
     char id[ID_LEN + 1];
     pid_t pid;
+    time_t started;
     const char *status;
     char name[256];
 } live_t;
@@ -195,6 +200,7 @@ static int find_live(const char *home, live_t *out) {
                                                           tr_jv_str(tr_jv_get(v, "procStart"), ""))) {
                 snprintf(out[count].id, sizeof(out->id), "%s", id);
                 out[count].pid = (pid_t)tr_jv_i64(tr_jv_get(v, "pid"), 0);
+                out[count].started = (time_t)(tr_jv_i64(tr_jv_get(v, "startedAt"), 0) / 1000);
                 const char *cwd = tr_jv_str(tr_jv_get(v, "cwd"), ""), *folder = strrchr(cwd, '/');
                 copy_text(out[count].name, sizeof(out->name), tr_jv_str(tr_jv_get(v, "name"), folder ? folder + 1 : cwd));
                 /* "waiting" = it asks something, "idle" = its turn is over, "shell" = over, with a command in the background. An unknown state counts as asking, so nothing is typed. */
@@ -333,7 +339,7 @@ static bool last_value(const char *buf, size_t len, const char *type, const char
     return false;
 }
 
-static bool is_message(const tr_jv_t *v);
+static bool is_message(const tr_jv_t *v, bool subagent);
 static bool block_is(const tr_jv_t *b, const char *type);
 
 /* The first line a person typed, for a conversation without a title. */
@@ -343,7 +349,7 @@ static bool first_prompt(int fd, char *buf, char *out, size_t cap) {
         if (!memmem(line, (size_t)(end - line), "\"user\"", 6)) continue;
         tr_jv_t *v = tr_json_parse(line, (size_t)(end - line));
         const char *text = "";
-        if (is_message(v) && !strcmp(tr_jv_str(tr_jv_get(v, "type"), ""), "user")) {
+        if (is_message(v, false) && !strcmp(tr_jv_str(tr_jv_get(v, "type"), ""), "user")) {
             const tr_jv_t *content = tr_jv_get(tr_jv_get(v, "message"), "content");
             text = tr_jv_str(content, "");
             for (size_t i = 0; tr_jv_is_arr(content) && !text[0] && i < tr_jv_len(content); ++i)
@@ -362,12 +368,81 @@ static bool first_prompt(int fd, char *buf, char *out, size_t cap) {
     return false;
 }
 
+/* What Claude Code knows about its models, or NULL. Only some profiles keep a copy. */
+static tr_jv_t *read_catalog(const char *home) {
+    char (*folders)[PATH_MAX] = malloc(sizeof(*folders) * MAX_PROFILES);
+    tr_jv_t *catalog = NULL;
+    time_t newest = 0;
+    for (int i = 0, n = folders ? find_folders(home, "cache/model-catalog", folders) : 0; i < n; ++i) {
+        DIR *d = opendir(folders[i]);
+        for (struct dirent *e; d && (e = readdir(d));) {
+            struct stat st;
+            size_t len = strlen(e->d_name);
+            if (len < 8 || strcmp(e->d_name + len - 8, "-cc.json")) continue;
+            int fd = open_regular(dirfd(d), e->d_name, &st);
+            char *buf = fd >= 0 && st.st_mtime > newest && st.st_size < (1 << 20) ? malloc((size_t)st.st_size + 1) : NULL;
+            tr_jv_t *v = buf ? tr_json_parse(buf, read_at(fd, buf, (size_t)st.st_size, 0)) : NULL;
+            if (v) {
+                tr_json_free(catalog);
+                catalog = v;
+                newest = st.st_mtime;
+            }
+            free(buf);
+            if (fd >= 0) close(fd);
+        }
+        if (d) closedir(d);
+    }
+    free(folders);
+    return catalog;
+}
+
+/* The newest answer of the model in buf, or NULL. */
+static tr_jv_t *newest_answer(const char *buf, size_t len) {
+    size_t end = len;
+    for (int tries = 0; end > 0 && tries < 50;) {
+        const char *nl = memrchr(buf, '\n', end);
+        size_t start = nl ? (size_t)(nl - buf) + 1 : 0;
+        if (memmem(buf + start, end - start, "\"usage\"", 7)) {
+            ++tries;
+            tr_jv_t *v = tr_json_parse(buf + start, end - start);
+            const tr_jv_t *message = tr_jv_get(v, "message");
+            /* "<synthetic>" is a notice of Claude Code itself. */
+            if (block_is(v, "assistant") && tr_jv_get(message, "usage") && tr_jv_str(tr_jv_get(message, "model"), "<")[0] != '<') return v;
+            tr_json_free(v);
+        }
+        end = start ? start - 1 : 0;
+    }
+    return NULL;
+}
+
+/* Adds "model", "effort", "context" (tokens in use) and "window" (tokens that fit), as far as they are known. */
+static void write_model(tr_jb_t *jb, const tr_jv_t *answer, const tr_jv_t *catalog) {
+    const tr_jv_t *message = tr_jv_get(answer, "message"), *usage = tr_jv_get(message, "usage");
+    if (!usage) return;
+    const char *id = tr_jv_str(tr_jv_get(message, "model"), ""), *name = id;
+    const tr_jv_t *models = tr_jv_get(tr_jv_get(tr_jv_get(catalog, "catalog"), "config"), "models");
+    int64_t window = 0;
+    for (size_t i = 0; tr_jv_is_arr(models) && i < tr_jv_len(models); ++i) {
+        const tr_jv_t *m = tr_jv_at(models, i);
+        if (strcmp(tr_jv_str(tr_jv_get(m, "id"), ""), id)) continue;
+        name = tr_jv_str(tr_jv_get(m, "name"), id);
+        window = tr_jv_i64(tr_jv_get(tr_jv_get(m, "runtime"), "max_input_tokens"), 0);
+    }
+    tr_jb_kv_str(jb, "model", name);
+    tr_jb_kv_str(jb, "effort", tr_jv_str(tr_jv_get(answer, "effort"), ""));
+    tr_jb_kv_int(jb, "context", tr_jv_i64(tr_jv_get(usage, "input_tokens"), 0) +
+                                    tr_jv_i64(tr_jv_get(usage, "cache_creation_input_tokens"), 0) +
+                                    tr_jv_i64(tr_jv_get(usage, "cache_read_input_tokens"), 0));
+    if (window > 0) tr_jb_kv_int(jb, "window", window);
+}
+
 void tr_agents_write_sessions(tr_jb_t *jb, const char *home) {
     size_t count = 0;
     session_t *list = find_sessions(home, &count);
     live_t *live = malloc(sizeof(*live) * MAX_LIVE);
     int live_count = live ? find_live(home, live) : 0;
     char *buf = malloc(PAGE_WINDOW);
+    tr_jv_t *catalog = live_count ? read_catalog(home) : NULL;
     char terminals[64u << 10];
     tr_agents_term_list(terminals, sizeof(terminals));
     tr_jb_obj_begin(jb);
@@ -385,14 +460,15 @@ void tr_agents_write_sessions(tr_jb_t *jb, const char *home) {
             len = read_at(fd, buf, PAGE_WINDOW, size > PAGE_WINDOW ? size - PAGE_WINDOW : 0);
             last_value(buf, len, NULL, "cwd", cwd, sizeof(cwd));
         }
+        const char *status = "closed";
+        for (int j = 0; j < live_count; ++j) if (!strcmp(live[j].id, s->id)) status = live[j].status;
+        tr_jv_t *answer = strcmp(status, "closed") ? newest_answer(buf, len) : NULL;
         if (!last_value(buf, len, "custom-title", "customTitle", title, sizeof(title)) &&
             !last_value(buf, len, "ai-title", "aiTitle", title, sizeof(title)) && !first_prompt(fd, buf, title, 201)) {
             const char *slash = strrchr(cwd, '/');
             copy_text(title, 201, slash && slash[1] ? slash + 1 : s->project);
         }
         close(fd);
-        const char *status = "closed";
-        for (int j = 0; j < live_count; ++j) if (!strcmp(live[j].id, s->id)) status = live[j].status;
         tr_jb_obj_begin(jb);
         tr_jb_kv_str(jb, "id", s->id);
         tr_jb_kv_str(jb, "agent", "claude");
@@ -401,7 +477,9 @@ void tr_agents_write_sessions(tr_jb_t *jb, const char *home) {
         tr_jb_kv_int(jb, "updated", (int64_t)s->updated);
         tr_jb_kv_str(jb, "status", status);
         tr_jb_kv_bool(jb, "terminal", strstr(terminals, s->id) != NULL);
+        write_model(jb, answer, catalog);
         tr_jb_obj_end(jb);
+        tr_json_free(answer);
     }
     /* Codex and Antigravity: no history is read, so only their running terminals show. */
     for (char *line = terminals, *end; (end = strchr(line, '\n')); line = end + 1) {
@@ -422,6 +500,7 @@ void tr_agents_write_sessions(tr_jb_t *jb, const char *home) {
     }
     tr_jb_arr_end(jb);
     tr_jb_obj_end(jb);
+    tr_json_free(catalog);
     free(buf);
     free(live);
     free(list);
@@ -441,9 +520,9 @@ static const tr_jv_t *content_of(const tr_jv_t *v) {
 }
 
 /* A record that a reader would see: typed or answered text, or a tool call. */
-static bool is_message(const tr_jv_t *v) {
+static bool is_message(const tr_jv_t *v, bool subagent) {
     const char *type = tr_jv_str(tr_jv_get(v, "type"), "");
-    if ((strcmp(type, "user") && strcmp(type, "assistant") && strcmp(type, "attachment")) || tr_jv_bool(tr_jv_get(v, "isSidechain"), false) ||
+    if ((strcmp(type, "user") && strcmp(type, "assistant") && strcmp(type, "attachment")) || tr_jv_bool(tr_jv_get(v, "isSidechain"), false) != subagent ||
         tr_jv_bool(tr_jv_get(v, "isMeta"), false)) return false;
     /* Claude Code's own notices, such as a finished background command, are saved as the user's. */
     if (strcmp(tr_jv_str(tr_jv_get(tr_jv_get(v, "origin"), "kind"), "human"), "human")) return false;
@@ -463,7 +542,7 @@ static void append(char *out, size_t *used, const char *text) {
     *used += n;
 }
 
-static void write_message(tr_jb_t *jb, const tr_jv_t *v, char *text) {
+static void write_message(tr_jb_t *jb, const tr_jv_t *v, uint64_t at, char *text) {
     const tr_jv_t *content = content_of(v);
     size_t used = 0, blocks = tr_jv_is_arr(content) ? tr_jv_len(content) : 0;
     if (tr_jv_is_str(content)) append(text, &used, tr_jv_str(content, ""));
@@ -483,18 +562,152 @@ static void write_message(tr_jb_t *jb, const tr_jv_t *v, char *text) {
         if (block_is(b, "tool_use")) tr_jb_str(jb, tr_jv_str(tr_jv_get(b, "name"), ""));
     }
     tr_jb_arr_end(jb);
+    tr_jb_kv_uint(jb, "at", at);
     tr_jb_kv_str(jb, "time", tr_jv_str(tr_jv_get(v, "timestamp"), ""));
     tr_jb_obj_end(jb);
 }
 
-int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, uint64_t before, uint64_t seen) {
-    if (!tr_agents_valid_id(id)) return 400;
+/* The folder with the conversation's subagents, or -1. */
+static int open_subagents(const session_t *s) {
+    int project = open_project(s->store, s->project);
+    int own = project >= 0 ? openat(project, s->id, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
+    int dir = own >= 0 ? openat(own, "subagents", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
+    if (project >= 0) close(project);
+    if (own >= 0) close(own);
+    return dir;
+}
+
+static bool valid_agent(const char *agent) {
+    size_t len = strlen(agent);
+    return len <= 64 && strspn(agent, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == len;
+}
+
+/* The file of a conversation or of one of its subagents, or -1. */
+static int open_messages(const char *home, const char *id, const char *agent, struct stat *st) {
     size_t count = 0;
     session_t *list = find_sessions(home, &count);
-    struct stat st;
     int fd = -1;
-    for (size_t i = 0; fd < 0 && i < count; ++i) if (!strcmp(list[i].id, id)) fd = open_session(&list[i], &st);
+    for (size_t i = 0; fd < 0 && i < count; ++i) {
+        if (strcmp(list[i].id, id)) continue;
+        if (!agent[0]) {
+            fd = open_session(&list[i], st);
+            continue;
+        }
+        char name[96];
+        snprintf(name, sizeof(name), "agent-%s.jsonl", agent);
+        int dir = open_subagents(&list[i]);
+        if (dir >= 0) {
+            fd = open_regular(dir, name, st);
+            close(dir);
+        }
+    }
     free(list);
+    return fd;
+}
+
+int tr_agents_write_subagents(tr_jb_t *jb, const char *home, const char *id) {
+    if (!tr_agents_valid_id(id)) return 400;
+    live_t *live = malloc(sizeof(*live) * MAX_LIVE);
+    time_t since = 0;
+    for (int i = 0, n = live ? find_live(home, live) : 0; i < n; ++i) if (!strcmp(live[i].id, id)) since = live[i].started;
+    free(live);
+    size_t count = 0;
+    session_t *list = since ? find_sessions(home, &count) : NULL;
+    int dir = -1;
+    for (size_t i = 0; dir < 0 && i < count; ++i) if (!strcmp(list[i].id, id)) dir = open_subagents(&list[i]);
+    free(list);
+    DIR *d = dir >= 0 ? fdopendir(dir) : NULL;
+    if (dir >= 0 && !d) close(dir);
+    /* One that ended with its Claude Code never gets marked as finished, so its file must be newer than that start. */
+    if (since < time(NULL) - AGENT_QUIET_S) since = time(NULL) - AGENT_QUIET_S;
+    char *buf = d ? malloc(TITLE_WINDOW) : NULL;
+    tr_jv_t *catalog = d ? read_catalog(home) : NULL;
+    int written = 0;
+    tr_jb_obj_begin(jb);
+    tr_jb_kv_arr_begin(jb, "agents");
+    for (struct dirent *e; buf && written < MAX_AGENTS && (e = readdir(d));) {
+        char agent[65], name[96];
+        struct stat st;
+        size_t len = strlen(e->d_name);
+        if (len < 13 || len > 6 + 64 + 6 || strncmp(e->d_name, "agent-", 6) || strcmp(e->d_name + len - 6, ".jsonl")) continue;
+        /* Old conversations have thousands, so the time comes first. */
+        if (fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) || st.st_mtime < since) continue;
+        snprintf(agent, sizeof(agent), "%.*s", (int)(len - 12), e->d_name + 6);
+        if (!valid_agent(agent)) continue;
+        snprintf(name, sizeof(name), "agent-%s.meta.json", agent);
+        int fd = open_regular(dirfd(d), name, &st);
+        tr_jv_t *meta = fd >= 0 ? tr_json_parse(buf, read_at(fd, buf, TITLE_WINDOW, 0)) : NULL;
+        if (fd >= 0) close(fd);
+        bool runs = meta && !tr_jv_bool(tr_jv_get(meta, "finished"), false) && !tr_jv_bool(tr_jv_get(meta, "stoppedByUser"), false) &&
+                    !tr_jv_bool(tr_jv_get(meta, "sweptByStop"), false);
+        fd = runs ? open_regular(dirfd(d), e->d_name, &st) : -1;
+        if (fd >= 0) {
+            uint64_t size = (uint64_t)st.st_size;
+            size_t got = read_at(fd, buf, TITLE_WINDOW, size > TITLE_WINDOW ? size - TITLE_WINDOW : 0);
+            close(fd);
+            tr_jv_t *answer = newest_answer(buf, got);
+            tr_jb_obj_begin(jb);
+            tr_jb_kv_str(jb, "id", agent);
+            tr_jb_kv_str(jb, "title", tr_jv_str(tr_jv_get(meta, "description"), tr_jv_str(tr_jv_get(meta, "agentType"), "")));
+            write_model(jb, answer, catalog);
+            tr_jb_obj_end(jb);
+            tr_json_free(answer);
+            ++written;
+        }
+        tr_json_free(meta);
+    }
+    tr_jb_arr_end(jb);
+    tr_jb_obj_end(jb);
+    tr_json_free(catalog);
+    free(buf);
+    if (d) closedir(d);
+    return 200;
+}
+
+int tr_agents_write_tools(tr_jb_t *jb, const char *home, const char *id, const char *agent, const char *at) {
+    if (!tr_agents_valid_id(id) || !valid_agent(agent) || !at[0] || strspn(at, "0123456789,") != strlen(at)) return 400;
+    struct stat st;
+    int fd = open_messages(home, id, agent, &st);
+    if (fd < 0) return 404;
+    char *buf = malloc(PAGE_WINDOW);
+    tr_jb_obj_begin(jb);
+    tr_jb_kv_arr_begin(jb, "tools");
+    uint64_t after = 0;
+    for (int i = 0; buf && i < MAX_TOOL_MESSAGES && *at; ++i) {
+        char *next;
+        uint64_t start = strtoull(at, &next, 10);
+        bool number = next != at;
+        at = *next == ',' ? next + 1 : next;
+        /* Only the start of a record, and each one once: anything else is not something this host gave out. */
+        if (!number || start < after || start >= (uint64_t)st.st_size || (start && (read_at(fd, buf, 1, start - 1) != 1 || buf[0] != '\n'))) continue;
+        after = start + 1;
+        size_t len = read_at(fd, buf, PROMPT_WINDOW, start);
+        if (!memchr(buf, '\n', len) && len == PROMPT_WINDOW) len += read_at(fd, buf + len, PAGE_WINDOW - len, start + len);
+        const char *end = memchr(buf, '\n', len);
+        tr_jv_t *v = tr_json_parse(buf, end ? (size_t)(end - buf) : len);
+        const tr_jv_t *content = is_message(v, agent[0]) ? content_of(v) : NULL;
+        for (size_t k = 0; tr_jv_is_arr(content) && k < tr_jv_len(content); ++k) {
+            const tr_jv_t *b = tr_jv_at(content, k);
+            if (!block_is(b, "tool_use")) continue;
+            const char *name = tr_jv_str(tr_jv_get(b, "name"), "");
+            tr_jb_obj_begin(jb);
+            tr_jb_kv_str(jb, "name", name);
+            tr_agents_put_tool_text(jb, name, tr_jv_get(b, "input"));
+            tr_jb_obj_end(jb);
+        }
+        tr_json_free(v);
+    }
+    tr_jb_arr_end(jb);
+    tr_jb_obj_end(jb);
+    free(buf);
+    close(fd);
+    return 200;
+}
+
+int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, const char *agent, uint64_t before, uint64_t seen) {
+    if (!tr_agents_valid_id(id) || !valid_agent(agent)) return 400;
+    struct stat st;
+    int fd = open_messages(home, id, agent, &st);
     if (fd < 0) return 404;
     uint64_t size = (uint64_t)st.st_size;
     const char *status;
@@ -509,6 +722,7 @@ int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, uint
     }
     char *buf = malloc(PAGE_WINDOW), *text = malloc(MAX_TEXT);
     tr_jv_t *found[PAGE_MESSAGES];
+    uint64_t at[PAGE_MESSAGES];
     int n = 0;
     uint64_t limit = before && before < size ? before : size;
     uint64_t base = limit > PAGE_WINDOW ? limit - PAGE_WINDOW : 0;
@@ -524,16 +738,27 @@ int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, uint
         }
         size_t start = nl ? (size_t)(nl - buf) + 1 : 0;
         tr_jv_t *v = tr_json_parse(buf + start, end - start);
-        if (is_message(v)) found[n++] = v;
-        else tr_json_free(v);
+        if (is_message(v, agent[0])) {
+            at[n] = base + start;
+            found[n++] = v;
+        } else {
+            tr_json_free(v);
+        }
         end = start;
     }
     tr_jb_kv_arr_begin(jb, "messages");
     while (n > 0) {
-        write_message(jb, found[--n], text);
+        --n;
+        write_message(jb, found[n], at[n], text);
         tr_json_free(found[n]);
     }
     tr_jb_arr_end(jb);
+    if (!before) {
+        tr_jv_t *answer = newest_answer(buf, len), *catalog = answer ? read_catalog(home) : NULL;
+        write_model(jb, answer, catalog);
+        tr_json_free(answer);
+        tr_json_free(catalog);
+    }
     tr_jb_kv_uint(jb, "before", base + end);
     tr_jb_obj_end(jb);
     free(buf);

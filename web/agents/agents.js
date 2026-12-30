@@ -1,3 +1,4 @@
+import { extractClipboardData, readClipboardPayload } from '../clipboard-data.js';
 import { createVoice } from './voice.js';
 
 const NAMES = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
@@ -48,13 +49,29 @@ export function groupSessions(sessions, { status = '', text = '' } = {}, now = D
   return Object.entries(groups).filter(([, items]) => items.length).map(([label, items]) => ({ label, sessions: items }));
 }
 
+const tokens = (n) => (n >= 1e6 ? `${Number((n / 1e6).toFixed(1))}M` : `${Math.round(n / 1000)}k`);
+
+/** "Opus 5.6, high effort, context 312k of 1M (31%)", as far as the host knows it. */
+export function detail({ model, effort, context, window: most } = {}) {
+  const used = context > 0 ? `context ${tokens(context)}${most > 0 ? ` of ${tokens(most)} (${Math.round((100 * context) / most)}%)` : ''}` : '';
+  return [typeof model === 'string' && model, typeof effort === 'string' && effort && `${effort} effort`, used].filter(Boolean).join(', ');
+}
+
+/** Agents read files by path, so a message names them. */
+export const withFiles = (text, paths) => (paths.length
+  ? `${text.trim() ? `${text.trim()}\n\n` : ''}Attached files:\n${paths.map((path) => `- ${path}`).join('\n')}` : text);
+
 /** Joins agent messages that only used tools, which can be dozens in a row. */
 export function mergeTools(messages) {
   const merged = [];
   for (const message of messages) {
     const last = merged.at(-1);
-    if (last && !last.text && !message.text && last.role !== 'user' && message.role !== 'user') last.tools = [...last.tools, ...message.tools || []];
-    else merged.push({ ...message, tools: message.tools || [] });
+    const tools = message.tools || [];
+    const at = tools.length && Number.isSafeInteger(message.at) ? [message.at] : [];
+    if (last && !last.text && !message.text && last.role !== 'user' && message.role !== 'user') {
+      last.tools = [...last.tools, ...tools];
+      last.at = [...last.at, ...at];
+    } else merged.push({ ...message, tools, at });
   }
   return merged;
 }
@@ -149,15 +166,21 @@ export function markdown(node, text) {
   return node;
 }
 
-/** Agent text is untrusted, so it only ever becomes text. */
-export function messageView(message) {
+/** Agent text is untrusted, so it only ever becomes text. `showTools(at, node)` fills in what the tools were asked to do. */
+export function messageView(message, showTools) {
   const view = element('article', `message ${message.role === 'user' ? 'user' : 'agent'}`);
   if (message.text) view.append(message.role === 'user' ? element('div', 'text', message.text) : markdown(element('div', 'rich'), message.text));
   const counts = new Map();
   for (const tool of message.tools || []) counts.set(tool, (counts.get(tool) || 0) + 1);
   const tools = [...counts].map(([tool, n]) => (n > 1 ? `${tool} ${n} times` : tool)).join(', ');
   const time = message.text && when(message.time);
-  if (tools) view.append(element('p', 'meta', `Used ${tools}`));
+  if (tools && showTools && message.at.length) {
+    const box = element('details', 'meta');
+    const list = element('div');
+    box.append(element('summary', '', `Used ${tools}`), list);
+    box.ontoggle = () => { if (box.open && !list.dataset.done) showTools(message.at, list); };
+    view.append(box);
+  } else if (tools) view.append(element('p', 'meta', `Used ${tools}`));
   else if (time) view.append(element('p', 'meta', time));
   return view;
 }
@@ -174,6 +197,10 @@ async function request(path, body, host = '') {
   const response = await fetch(host + path, body
     ? { signal: AbortSignal.timeout(15000), method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
     : { signal: AbortSignal.timeout(15000), headers, cache: 'no-store' });
+  return resultOf(response);
+}
+
+async function resultOf(response) {
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || `The host answered ${response.status}.`);
   return result;
@@ -198,6 +225,12 @@ function start() {
   let minimized = false;
   let tabs = JSON.parse(localStorage.getItem('tr.agentTabs') || '[]');
   let sent = null; // the last message, until the agent has read it
+  let about = null; // model, effort and context of the open conversation
+  let agents = []; // that the open conversation started and that still run
+  let agentsAt = 0;
+  let viewed = null; // the one of them whose conversation is open
+  let chips = '';
+  let files = []; // for the next message: { file, url, path, host }
   let started = null; // A new conversation is not in the list until the agent saves it.
   let term = null;
   let attached = '';
@@ -332,7 +365,7 @@ function start() {
       const row = element('div', 'row');
       const link = element('a', 'session');
       link.href = `#${key}`;
-      link.append(element('strong'), element('span'), element('span'));
+      link.append(element('strong'), element('span'), element('span'), element('span', 'model'));
       const more = $('more').cloneNode(true);
       more.removeAttribute('id');
       more.hidden = false;
@@ -343,11 +376,13 @@ function start() {
     }
     const row = rows.get(key);
     const [link, more] = row.children;
-    const [title, folder, state] = link.children;
+    const [title, folder, state, model] = link.children;
     title.textContent = item.title;
     folder.textContent = (item.agent === 'claude' ? '' : `${NAMES[item.agent]} in `) + place(item);
     state.textContent = item.status === 'closed' ? when(item.updated * 1000) : STATUS[item.status];
     state.className = item.status;
+    model.textContent = detail(item);
+    model.hidden = !model.textContent;
     more.setAttribute('aria-label', `More for ${item.title}`);
     if (key === current) link.setAttribute('aria-current', 'true');
     else link.removeAttribute('aria-current');
@@ -410,12 +445,63 @@ function start() {
     const away = elsewhere(found);
     $('terminal').hidden = !found || (Boolean(attached) && found.agent !== 'claude');
     $('terminal').textContent = attached ? 'Chat' : found?.terminal || away ? 'Terminal' : 'Resume';
-    $('composer').hidden = !(found?.terminal || away) || found.agent !== 'claude' || Boolean(attached);
+    $('composer').hidden = !(found?.terminal || away) || found.agent !== 'claude' || Boolean(attached) || Boolean(viewed);
     $('chatStatus').textContent = found ? STATUS[found.status] || '' : '';
     $('chatStatus').className = found?.status || '';
-    $('mic').hidden = away;
     const hint = found?.status !== 'waiting' ? (away ? 'Goes to the open window on the computer, together with anything already typed there.' : '') : 'The agent is asking a question. Open Terminal to answer it.';
     if ($('askHint').textContent !== hint) $('askHint').textContent = hint;
+    $('model').textContent = detail(about || viewed || found || {});
+    drawAgents();
+    $('info').hidden = !current || (!$('model').textContent && $('agents').hidden);
+  }
+
+  /** The buttons stay the same elements while the same agents run, so that a tap never misses. */
+  // A new row above or below the chat, or the keyboard, makes it lower: stay at the newest message.
+  let height = 0;
+  new ResizeObserver(() => {
+    const scroll = $('scroll');
+    if (scroll.scrollHeight - scroll.scrollTop - height < 80) scroll.scrollTop = scroll.scrollHeight;
+    height = scroll.clientHeight;
+  }).observe($('scroll'));
+
+  function drawAgents() {
+    const all = viewed && !agents.some(({ id }) => id === viewed.id) ? [...agents, { ...viewed, done: true }] : agents;
+    const items = viewed ? [{ id: '', title: 'Main conversation' }, ...all] : all;
+    const ids = JSON.stringify(items.map(({ id }) => id));
+    $('agents').hidden = !items.length || Boolean(attached);
+    if (ids !== chips) {
+      $('agents').replaceChildren(...items.map(({ id }) => {
+        const button = element('button');
+        button.type = 'button';
+        button.append(element('strong'), element('span'));
+        button.onclick = () => view(id);
+        return button;
+      }));
+    }
+    chips = ids;
+    items.forEach((item, i) => {
+      const button = $('agents').children[i];
+      button.children[0].textContent = item.title;
+      button.children[1].textContent = item.done ? 'Finished' : item.id && (detail(item) || 'Starting');
+      button.setAttribute('aria-pressed', String(item.id === (viewed?.id || '')));
+    });
+  }
+
+  function view(id) {
+    if (id === (viewed?.id || '')) return;
+    stopVoice();
+    viewed = agents.find((item) => item.id === id) || null;
+    showChat();
+  }
+
+  async function findAgents() {
+    const key = current;
+    agentsAt = Date.now();
+    const running = (session()?.status || 'closed') !== 'closed';
+    const reply = running ? await api(key, 'agents').catch(() => null) : { agents: [] };
+    if (key !== current || !Array.isArray(reply?.agents)) return;
+    agents = reply.agents.filter(({ id, title }) => /^[\w-]{1,64}$/.test(id) && typeof title === 'string').sort((x, y) => (x.id < y.id ? -1 : 1));
+    drawTitle();
   }
 
   /** Every computer has its own loop: one that is off takes 15 s to fail and must not hold up the others. */
@@ -460,13 +546,33 @@ function start() {
   function fresh(messages) {
     const added = messages.filter((message) => !shown.has(nameOf(message)));
     added.forEach((message) => shown.add(nameOf(message)));
-    return mergeTools(added).map(messageView);
+    return mergeTools(added).map((message) => messageView(message, showTools));
+  }
+
+  /** The query part that names the open agent. */
+  const who = () => (viewed ? `&agent=${encodeURIComponent(viewed.id)}` : '');
+
+  /** Commands come when they are asked for: with the messages they would be megabytes. */
+  async function showTools(at, list) {
+    const from = [current, who()];
+    list.textContent = 'Loading';
+    try {
+      const parts = [];
+      for (let i = 0; i < at.length; i += 50) {
+        const { tools } = await api(from[0], `tools?at=${at.slice(i, i + 50).join(',')}${from[1]}`);
+        for (const { name, text, cut } of tools) parts.push(element('p', '', name), element('pre', '', text + (cut ? '\n(longer than shown here)' : '')));
+      }
+      list.replaceChildren(...parts);
+      list.dataset.done = 'yes';
+    } catch (error) {
+      list.textContent = error.message;
+    }
   }
 
   /** Adds what the agent wrote since the last look. */
   async function follow() {
     const mine = generation;
-    const page = await api(current, `messages?before=0&seen=${size}`);
+    const page = await api(current, `messages?before=0&seen=${size}${who()}`);
     if (mine !== generation || attached) return;
     const found = session();
     if (found && Object.hasOwn(STATUS, page.status) && found.status !== page.status) {
@@ -477,6 +583,7 @@ function start() {
     if (!page.messages) return;
     // An older host has no such field and sends all messages each time, so it is asked less often.
     size = Number(page.size) || 0;
+    if (page.context) { about = page; drawTitle(); }
     const scroll = $('scroll');
     const atEnd = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
     $('messages').append(...fresh(page.messages));
@@ -493,7 +600,10 @@ function start() {
     clearTimeout(watching);
     const mine = generation;
     if (!current || attached || (session()?.agent || 'claude') !== 'claude') return;
-    if (!document.hidden && !minimized) await follow().catch(() => {});
+    if (!document.hidden && !minimized) {
+      if (Date.now() - agentsAt >= 3000) findAgents();
+      await follow().catch(() => {});
+    }
     if (mine === generation && !attached) watching = setTimeout(watch, !size || (session()?.status || 'closed') === 'closed' ? 3000 : 500);
   }
 
@@ -504,8 +614,9 @@ function start() {
       const messages = [];
       // Long stretches of tool output hold no messages, so look a few pages further.
       for (let i = 0; i < 5 && !messages.length && (first || before); i++) {
-        const page = await api(current, `messages?before=${before}`);
+        const page = await api(current, `messages?before=${before}${who()}`);
         if (mine !== generation) return;
+        if (first && page.context) { about = page; drawTitle(); }
         messages.push(...page.messages);
         before = page.before;
         first = false;
@@ -531,6 +642,7 @@ function start() {
   const isNew = () => Boolean(started) && current === keyOf(started) && !sessions.some((item) => keyOf(item) === current);
 
   async function showChat() {
+    about = null;
     detach();
     generation++;
     before = 0;
@@ -549,7 +661,14 @@ function start() {
 
   function open() {
     opened = true;
-    if (current !== location.hash.slice(1)) stopVoice();
+    if (current !== location.hash.slice(1)) {
+      stopVoice();
+      agents = [];
+      agentsAt = 0;
+      viewed = null;
+      about = null;
+      dropFiles(files);
+    }
     detach();
     current = location.hash.slice(1);
     if (current && !tabs.includes(current)) tabs.push(current);
@@ -630,14 +749,15 @@ function start() {
   const voice = createVoice({
     language: () => $('language').value,
     say: (text, cancellable) => {
-      $('voiceState').textContent = cancellable ? `${text} (tap to cancel)` : text;
+      // The newest words: a long message would push the chat off the screen.
+      const heard = text.length > 160 ? `… ${text.slice(-160)}` : text;
+      $('voiceState').textContent = cancellable ? `${heard} (tap to cancel)` : heard;
       $('voiceBar').hidden = !text;
     },
     send: (text) => api(current, 'message', { text }),
     poll: async () => {
-      const id = current;
-      const [{ messages }, { screen }] = await Promise.all([api(id, 'messages?before=0'), api(id, 'terminal')]);
-      return { messages, screen };
+      const { messages, status } = await api(current, 'messages?before=0');
+      return { messages, waits: status === 'waiting' };
     },
   });
   function stopVoice() {
@@ -660,6 +780,68 @@ function start() {
   $('voiceState').onclick = () => voice.cancel();
   $('language').value = localStorage.getItem('tr.voiceLanguage') || (navigator.language.startsWith('vi') ? 'vi-VN' : 'en-US');
   $('language').onchange = () => { localStorage.setItem('tr.voiceLanguage', $('language').value); if (voice.on) { stopVoice(); $('mic').click(); } };
+  // A phone in a pocket must not listen. In a browser a talk goes on behind another window.
+  const app = window.tailremoteDefaults || window.parent.tailremoteDefaults;
+  if (app) document.addEventListener('visibilitychange', () => { if (document.hidden) stopVoice(); });
+  if (app) window.parent.addEventListener('tailremote-minimized', () => stopVoice());
+
+  function drawFiles() {
+    $('files').hidden = !files.length;
+    $('files').replaceChildren(...files.map((item) => {
+      const chip = element('span', 'file');
+      if (item.url) {
+        const image = element('img');
+        image.src = item.url;
+        image.alt = '';
+        chip.append(image);
+      }
+      const remove = element('button', 'iconButton');
+      remove.type = 'button';
+      remove.append(cross());
+      remove.setAttribute('aria-label', `Remove ${item.file.name}`);
+      remove.onclick = () => dropFiles([item]);
+      chip.append(element('span', '', item.file.name), remove);
+      return chip;
+    }));
+  }
+  function addFiles(list) {
+    files = [...files, ...[...list].map((file) => ({ file, url: file.type.startsWith('image/') ? URL.createObjectURL(file) : '' }))];
+    drawFiles();
+  }
+  function dropFiles(list) {
+    for (const { url } of list) if (url) URL.revokeObjectURL(url);
+    files = files.filter((item) => !list.includes(item));
+    drawFiles();
+  }
+  /** Saves the file on the computer that has the conversation. */
+  async function upload(key, file) {
+    const [id, host = ''] = key.split('@');
+    const { path } = await resultOf(await fetch(`${host}/api/agents/sessions/${encodeURIComponent(id)}/file`, {
+      method: 'POST', signal: AbortSignal.timeout(600000), body: file,
+      headers: { 'X-TailRemote': '1', 'X-Filename': encodeURIComponent(file.name) },
+    }));
+    return path;
+  }
+  $('attach').onclick = () => $('picker').click();
+  $('picker').onchange = () => { addFiles($('picker').files); $('picker').value = ''; };
+  $('message').onpaste = (event) => {
+    // Office programs add a picture of the copied text.
+    if (event.clipboardData.getData('text/plain')) return;
+    const { files: pasted } = extractClipboardData(event.clipboardData);
+    if (!pasted) return;
+    event.preventDefault();
+    addFiles(pasted);
+  };
+  // The apps add a clipboard to the top page only, where the system has none or refuses to read it.
+  const { clipboard } = (window.TailRemoteApp || !navigator.clipboard ? window.parent : window).navigator;
+  $('paste').onclick = async () => {
+    // The phone only allows this read as the first thing in the tap.
+    const payload = await readClipboardPayload(clipboard);
+    if (payload?.files) addFiles(payload.files);
+    else if (payload?.text) $('message').setRangeText(payload.text, $('message').selectionStart, $('message').selectionEnd, 'end');
+    $('sendState').textContent = payload?.files || payload?.text ? '' : 'The clipboard is empty or cannot be read.';
+  };
+
   // Inside a remote session the back arrow hides the layer: the session and this page both stay as they are.
   // The phone app's choice. Inside the viewer's layer only the viewer has it.
   const theme = window.tailremoteDefaults?.theme ?? (window.parent !== window ? window.parent.document.documentElement.dataset.theme : '');
@@ -737,17 +919,28 @@ function start() {
   $('composer').onsubmit = async (event) => {
     event.preventDefault();
     const id = current;
+    const typed = $('message').value;
+    const attached = files;
+    if (!typed.trim() && !attached.length) return;
     const button = $('composer').querySelector('[type=submit]');
     button.disabled = true;
     $('sendState').textContent = '';
     try {
-      const text = $('message').value;
+      for (const [i, item] of attached.entries()) {
+        if (item.path && item.host === hostOf(id)) continue;
+        $('sendState').textContent = attached.length > 1 ? `Sending file ${i + 1} of ${attached.length}` : 'Sending the file';
+        item.path = await upload(id, item.file);
+        item.host = hostOf(id);
+      }
+      $('sendState').textContent = '';
+      const text = withFiles(typed, attached.map(({ path }) => path));
       const busy = session()?.status === 'busy';
       // The computers' clocks differ a little.
       const mine = { text: text.trim(), after: Date.now() - 60000 };
       sent = mine;
       await api(id, 'message', { text });
-      $('message').value = '';
+      if ($('message').value === typed) $('message').value = '';
+      dropFiles(attached);
       // It is cleared when the message already came back.
       if (busy && sent === mine) $('sendState').textContent = 'Sent. The agent reads it at its next step.';
     } catch (error) {

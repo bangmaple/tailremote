@@ -12,6 +12,12 @@ struct Viewer: UIViewRepresentable {
     // Plain http pages have no navigator.clipboard. https pages keep the system one.
     private static let clipboardShim = """
     if (!navigator.clipboard) Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {
+      read: async () => {
+        const png = await webkit.messageHandlers.clipboard.postMessage(true);
+        const type = png ? 'image/png' : 'text/plain';
+        const data = png ? Uint8Array.from(atob(png), (c) => c.charCodeAt(0)) : await webkit.messageHandlers.clipboard.postMessage(null);
+        return data.length ? [{ types: [type], getType: async () => new Blob([data], { type }) }] : [];
+      },
       readText: () => webkit.messageHandlers.clipboard.postMessage(null),
       writeText: (t) => webkit.messageHandlers.clipboard.postMessage(String(t)),
     }});
@@ -91,6 +97,10 @@ struct Viewer: UIViewRepresentable {
             } else if let text = message.body as? String {
                 UIPasteboard.general.string = text
                 replyHandler(nil, nil)
+            } else if message.body as? Bool == true {
+                let picture = UIPasteboard.general.hasImages ? UIPasteboard.general.image?.pngData() : nil
+                if let picture, picture.count > 20 << 20 { return replyHandler(nil, "This picture is too large to paste.") }
+                replyHandler(picture?.base64EncodedString() ?? "", nil)
             } else {
                 replyHandler(UIPasteboard.general.string ?? "", nil)
             }

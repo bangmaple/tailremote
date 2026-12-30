@@ -96,6 +96,7 @@
   "aiControl.failed": "No ha funcionado. Inténtalo de nuevo.",
   "bar.typeClipboard": "Escribir el texto del portapapeles",
   "bar.clipboardEmpty": "El portapapeles no tiene texto.",
+  "bar.nothingToPaste": "El portapapeles está vacío o no se puede leer.",
   "bar.lock": "Bloquear pantalla",
   "bar.resetView": "Restablecer vista",
   "bar.refresh": "Actualizar imagen",

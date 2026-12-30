@@ -712,7 +712,8 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       return frame.top + anchorY * frame.height;
     },
     keyTap,
-    keyCombo(modCode, keyCode) {
+    /** `pasted` is what to paste, when it was read already. */
+    keyCombo(modCode, keyCode, pasted) {
       const bit = modifierBits[modCode] || 0;
       const consumed = consumeLatched();
       const combo = () => {
@@ -724,7 +725,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
         if (consumed.length) releaseLatchedCodes(consumed, emitKey);
       };
       if (onBeforePaste && keyCode === 'KeyV' && (bit === 2 || bit === 8)) {
-        paste(combo, undefined, () => {
+        paste(combo, pasted, () => {
           if (consumed.length) releaseLatchedCodes(consumed, emitKey);
         });
       }

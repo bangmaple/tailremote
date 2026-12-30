@@ -5,12 +5,14 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.RemoteInput;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -23,6 +25,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.IntConsumer;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /**
  * Follows GET /api/agents/asks of the saved computers, also while the app is closed, and shows what waits as
@@ -210,24 +214,35 @@ public final class AskService extends Service {
                 .setSubText(computer)
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setContentIntent(open(app, ask.id))
                 .setAutoCancel(true);
         if (ask.allowsQuickly()) {
-            note.addAction(action(app, origin, ask, app.getString(R.string.allow), Ask.verdict(true)));
-            note.addAction(action(app, origin, ask, app.getString(R.string.deny), Ask.verdict(false)));
-        } else if (ask.single() && ask.questions.get(0).labels.size() <= 3) {
-            List<String> labels = ask.questions.get(0).labels;
-            for (int i = 0; i < labels.size(); i++) {
-                note.addAction(action(app, origin, ask, Ai.clean(labels.get(i), 60), ask.answers(List.of(List.of(i)))));
+            note.addAction(action(app, origin, ask, app.getString(R.string.yes), Ask.verdict(true)));
+            note.addAction(action(app, origin, ask, app.getString(R.string.no), Ask.verdict(false)));
+        } else if (ask.answersQuickly()) {
+            // Android shows three buttons. What does not fit is behind a tap on the notification.
+            int count = ask.questions.get(0).labels.size();
+            for (int i = 0; count <= 3 && i < count; i++) {
+                note.addAction(action(app, origin, ask, ask.questions.get(0).numbered(i), ask.answers(List.of(List.of(i)), List.of(""))));
             }
+            if (count != 3) note.addAction(action(app, origin, ask, app.getString(R.string.ask_other), null));
         }
         app.getSystemService(NotificationManager.class).notify(ask.id, 1, note.build());
     }
 
+    /** Without a body the person types the answer to the only question. */
     private static Notification.Action action(Context app, String origin, Ask ask, String title, String body) {
         Intent intent = new Intent(app, AskService.class).setAction(ask.id + " " + body)
                 .putExtra("origin", origin).putExtra("ask", ask.id).putExtra("name", ask.name).putExtra("body", body);
+        int flags = PendingIntent.FLAG_IMMUTABLE;
+        if (body == null) {
+            intent.putExtra("question", ask.questions.get(0).text);
+            // Android adds the typed text to the intent.
+            flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+        }
         Notification.Action.Builder action = new Notification.Action.Builder(null, title,
-                PendingIntent.getForegroundService(app, 0, intent, PendingIntent.FLAG_IMMUTABLE));
+                PendingIntent.getForegroundService(app, 0, intent, flags));
+        if (body == null) action.addRemoteInput(new RemoteInput.Builder("typed").setLabel(title).build());
         // Older versions: onStartCommand looks at the lock.
         if (Build.VERSION.SDK_INT >= 31) action.setAuthenticationRequired(true);
         return action.build();
@@ -238,8 +253,28 @@ public final class AskService extends Service {
                 .createNotificationChannel(new NotificationChannel(channel, app.getString(name), importance));
         return new Notification.Builder(app, channel)
                 .setSmallIcon(R.drawable.ic_bot)
-                .setContentIntent(PendingIntent.getActivity(app, 0,
-                        new Intent(app, MainActivity.class).setAction(Intent.ACTION_VIEW), PendingIntent.FLAG_IMMUTABLE));
+                .setContentIntent(open(app, null));
+    }
+
+    /** Opens the app, with this question on top. */
+    private static PendingIntent open(Context app, String ask) {
+        return PendingIntent.getActivity(app, 0, new Intent(app, MainActivity.class).setAction(Intent.ACTION_VIEW)
+                .setIdentifier(ask).putExtra("ask", ask), PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /** What the button sends, or null without a typed answer. */
+    private static String body(Intent intent) {
+        String body = intent.getStringExtra("body");
+        if (body != null) return body;
+        Bundle typed = RemoteInput.getResultsFromIntent(intent);
+        String text = typed == null ? "" : String.valueOf(typed.getCharSequence("typed", "")).trim();
+        if (text.isEmpty()) return null;
+        try {
+            return new JSONObject().put("allow", true)
+                    .put("answers", new JSONObject().put(intent.getStringExtra("question"), text)).toString();
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** `done` gets the text of what went wrong, or 0. */
@@ -285,18 +320,26 @@ public final class AskService extends Service {
         String ask = intent == null ? null : intent.getStringExtra("ask");
         if (ask != null) {
             IntConsumer done = problem -> {
-                if (problem == 0) return;
-                getSystemService(NotificationManager.class).notify(ask, 1,
-                        builder(this, CHANNEL, R.string.ask_channel, NotificationManager.IMPORTANCE_HIGH)
-                                .setContentTitle(intent.getStringExtra("name"))
-                                .setContentText(getString(problem))
-                                .setAutoCancel(true)
-                                .build());
+                if (problem != 0) say(ask, intent, getString(problem), 0);
+                // Android keeps a notification with a typed reply, even after cancel(), until the app posts it again.
+                else if (intent.getStringExtra("body") == null) say(ask, intent, getString(R.string.ask_sent), 2000);
             };
-            if (getSystemService(KeyguardManager.class).isDeviceLocked()) done.accept(R.string.ask_failed);
-            else answer(this, intent.getStringExtra("origin"), ask, intent.getStringExtra("body"), done);
+            String body = body(intent);
+            if (body == null || getSystemService(KeyguardManager.class).isDeviceLocked()) done.accept(R.string.ask_failed);
+            else answer(this, intent.getStringExtra("origin"), ask, body, done);
         }
         return START_STICKY;
+    }
+
+    private void say(String ask, Intent intent, String text, long timeout) {
+        getSystemService(NotificationManager.class).notify(ask, 1,
+                builder(this, CHANNEL, R.string.ask_channel, NotificationManager.IMPORTANCE_HIGH)
+                        .setContentTitle(intent.getStringExtra("name"))
+                        .setContentText(text)
+                        .setOnlyAlertOnce(true)
+                        .setAutoCancel(true)
+                        .setTimeoutAfter(timeout)
+                        .build());
     }
 
     @Override

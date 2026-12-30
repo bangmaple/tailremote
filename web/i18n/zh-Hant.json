@@ -96,6 +96,7 @@
   "aiControl.failed": "操作失敗，請再試一次。",
   "bar.typeClipboard": "輸入剪貼簿文字",
   "bar.clipboardEmpty": "剪貼簿中沒有文字。",
+  "bar.nothingToPaste": "剪貼簿是空的或無法讀取。",
   "bar.lock": "鎖定螢幕",
   "bar.resetView": "重設檢視",
   "bar.refresh": "重新整理畫面",

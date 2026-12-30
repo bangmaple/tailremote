@@ -26,6 +26,10 @@ final class Ask {
                 details.add(option.optString("description"));
             }
         }
+
+        String numbered(int index) {
+            return (index + 1) + ". " + Ai.clean(labels.get(index), 200);
+        }
     }
 
     final String id;
@@ -70,13 +74,21 @@ final class Ask {
     String summary() {
         if (questions.isEmpty()) return tool + ": " + text;
         StringBuilder all = new StringBuilder();
-        for (Question question : questions) all.append(all.length() == 0 ? "" : "\n").append(lines(question.text));
+        for (Question question : questions) {
+            all.append(all.length() == 0 ? "" : "\n").append(lines(question.text));
+            for (int i = 0; i < question.labels.size(); i++) all.append("\n").append(question.numbered(i));
+        }
         return all.toString();
     }
 
     /** Short and on one line, so the notification hides nothing. */
     boolean allowsQuickly() {
         return questions.isEmpty() && !cut && text.length() <= 150 && !text.contains("\n");
+    }
+
+    /** A notification shows all of it, so its buttons cannot answer something unseen. */
+    boolean answersQuickly() {
+        return single() && questions.get(0).text.length() <= 240 && questions.get(0).text.lines().count() <= 4;
     }
 
     /** One choice out of a few, for buttons. Android shows three. */
@@ -88,14 +100,15 @@ final class Ask {
         return allow ? "{\"allow\":true}" : "{\"allow\":false}";
     }
 
-    /** `picked` has the chosen option numbers of every question. */
-    String answers(List<List<Integer>> picked) {
+    /** `picked` has the chosen option numbers of every question, `typed` the person's own answer or "". */
+    String answers(List<List<Integer>> picked, List<String> typed) {
         try {
             JSONObject answers = new JSONObject();
             for (int i = 0; i < questions.size(); i++) {
                 Question question = questions.get(i);
                 JSONArray labels = new JSONArray();
                 for (int option : picked.get(i)) labels.put(question.labels.get(option));
+                if (!typed.get(i).isEmpty()) labels.put(typed.get(i));
                 answers.put(question.text, question.many ? labels : labels.getString(0));
             }
             return new JSONObject().put("allow", true).put("answers", answers).toString();

@@ -130,12 +130,24 @@ struct ContentView: View {
             .onChange(of: asks.tapped) { tapped in
                 guard let tapped else { return }
                 asks.tapped = nil
-                // An agent's question is on the Devices screen; the session stays connected behind it.
-                if tapped == .ask { front = nil }
                 if !inSession {
                     page = nil
                     tab = 0
                 }
+            }
+            // Closes by itself once the question is answered, here or elsewhere.
+            .sheet(item: Binding(get: { asks.waiting }, set: { if $0 == nil { asks.wanted = nil } })) { waiting in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        AskView(ask: waiting.ask, order: [waiting.id]) { body in
+                            problem = nil
+                            Task { problem = await asks.answer(waiting.computer, waiting.id, body) }
+                        }
+                        if let problem { Text(problem).font(.footnote).foregroundStyle(.red) }
+                    }
+                    .padding(20)
+                }
+                .presentationDetents([.medium, .large])
             }
     }
 

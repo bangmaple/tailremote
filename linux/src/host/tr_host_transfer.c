@@ -303,6 +303,22 @@ static bool upload_write_chunk(const uint8_t *data, size_t len, void *userdata) 
     return true;
 }
 
+bool tr_host_save_download(tr_host_t *host, tailhttp_conn_t *conn, const char *filename, char *path, size_t cap) {
+    tr_upload_handle_t uh;
+    int status = 500;
+    char err[256] = {0};
+    if (tr_transfer_begin_upload(host->transfer, filename ? filename : "file", "downloads", NULL, NULL, NULL, false,
+                                 &uh, &status, err, sizeof(err)) != 0) return false;
+    upload_write_ctx_t wctx = { .fd = uh.fd, .conn = conn, .bytes = 0, .ok = true };
+    if (tailhttp_stream_body(conn, upload_write_chunk, &wctx) != 0 || !wctx.ok) {
+        tr_transfer_abort_upload(host->transfer, &uh);
+        return false;
+    }
+    if (tr_transfer_finish_upload(host->transfer, &uh) != 0) return false;
+    snprintf(path, cap, "%s", uh.full_path);
+    return true;
+}
+
 void tr_host_handle_upload(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
     const char *filename = tailhttp_header(req, "X-Filename");
     const char *rel_path = tailhttp_header(req, "X-Relative-Path");

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { groupSessions, mergeTools, messageView, keyOf, parseHosts, cleanReply, markdown } from '../web/agents/agents.js';
+import { detail, withFiles, groupSessions, mergeTools, messageView, keyOf, parseHosts, cleanReply, markdown } from '../web/agents/agents.js';
 
 const now = new Date(2026, 0, 10, 12).getTime();
 const at = (days) => now / 1000 - days * 86400;
@@ -49,6 +49,37 @@ test('messageView only ever sets text', () => {
   assert.deepEqual(made.find(({ tag }) => tag === 'p').children, ['<img onerror=x>']);
   assert.equal(made.at(-1).textContent, 'Used Bash');
   assert.ok(!made.some(({ tag }) => tag === 'img'));
+});
+
+test('joined tool messages keep the places of their commands', () => {
+  const merged = mergeTools([{ role: 'assistant', tools: ['Bash'], at: 0 }, { role: 'assistant', tools: ['Read'], at: 90 },
+    { role: 'assistant', tools: ['Read'], at: '9&x' }, { role: 'user', text: 'x', at: 200 }]);
+  assert.deepEqual(merged.map(({ at }) => at), [[0, 90], []]);
+});
+
+test('the commands load on the first look only', () => {
+  const made = fakeDocument();
+  const asked = [];
+  try {
+    messageView({ role: 'assistant', tools: ['Bash', 'Bash'], at: [5] }, (at, list) => { asked.push(at); list.dataset.done = 'yes'; });
+  } finally { delete globalThis.document; }
+  const box = made.find(({ tag }) => tag === 'details');
+  box.children[1].dataset = {};
+  assert.equal(box.children[0].textContent, 'Used Bash 2 times');
+  for (const open of [true, false, true]) { box.open = open; box.ontoggle(); }
+  assert.deepEqual(asked, [[5]]);
+});
+
+test('the model line shows what is known', () => {
+  assert.equal(detail({ model: 'Opus 5.6', effort: 'high', context: 312400, window: 1000000 }), 'Opus 5.6, high effort, context 312k of 1M (31%)');
+  assert.equal(detail({ model: 'x', effort: '', context: 1234567 }), 'x, context 1.2M');
+  assert.equal(detail({ model: {}, context: '<b>' }), '');
+});
+
+test('files are named in the message', () => {
+  assert.equal(withFiles(' look ', ['/a b.png', '/c']), 'look\n\nAttached files:\n- /a b.png\n- /c');
+  assert.equal(withFiles('', ['/c']), 'Attached files:\n- /c');
+  assert.equal(withFiles(' x', []), ' x');
 });
 
 test('formats the Markdown of agents', () => {

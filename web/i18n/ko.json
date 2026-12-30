@@ -96,6 +96,7 @@
   "aiControl.failed": "작업에 실패했습니다. 다시 시도하세요.",
   "bar.typeClipboard": "클립보드 텍스트 입력",
   "bar.clipboardEmpty": "클립보드에 텍스트가 없습니다.",
+  "bar.nothingToPaste": "클립보드가 비어 있거나 읽을 수 없습니다.",
   "bar.lock": "화면 잠금",
   "bar.resetView": "보기 초기화",
   "bar.refresh": "화면 새로 고침",
