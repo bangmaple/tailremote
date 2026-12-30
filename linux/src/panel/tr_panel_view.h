@@ -12,6 +12,7 @@ typedef struct _cairo_pattern cairo_pattern_t;
 typedef struct _PangoLayout PangoLayout;
 typedef struct _PangoFontDescription PangoFontDescription;
 
+#ifndef CAIRO_H /* the GTK window has the real header */
 typedef struct {
     double x_bearing;
     double y_bearing;
@@ -20,6 +21,7 @@ typedef struct {
     double x_advance;
     double y_advance;
 } cairo_text_extents_t;
+#endif
 
 enum {
     TR_CAIRO_FORMAT_ARGB32 = 0,

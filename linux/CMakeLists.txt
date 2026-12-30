@@ -284,6 +284,37 @@ if(TR_HAS_FRACTIONAL_SCALE)
   target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_FRACTIONAL_SCALE=1)
 endif()
 
+# The window is a program of its own, so the host itself stays free of GUI toolkits.
+pkg_check_modules(ADWAITA IMPORTED_TARGET libadwaita-1>=1.5 gtk4-wayland)
+if(ADWAITA_FOUND)
+  add_executable(tailremote-window
+    src/window/tr_window.c
+    src/panel/tr_panel_state.c
+    src/panel/tr_panel_peers.c
+    src/panel/tr_panel_peer_actions.c
+    src/panel/tr_panel_browser.c
+    src/host/tr_update.c
+    src/tr_json.c
+    src/tr_settings.c
+    src/tr_tailscale.c
+    src/tr_proc.c
+    src/util/tr_proc_spawn.c
+    src/util/tr_curl.c
+    ${TR_WOL_SOURCES}
+    "${TR_SHARED_DIR}/MiniQr.c"
+    ${TR_WL_GENERATED_HDRS}
+  )
+  target_include_directories(tailremote-window PRIVATE
+    include src "${TR_SHARED_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
+  target_compile_definitions(tailremote-window PRIVATE
+    TAILREMOTE_VERSION="${TAILREMOTE_VERSION}" _GNU_SOURCE)
+  target_compile_options(tailremote-window PRIVATE
+    -Wall -Wextra -Werror $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation> -ffunction-sections -fdata-sections)
+  target_link_options(tailremote-window PRIVATE -Wl,--gc-sections -Wl,--as-needed)
+  target_link_libraries(tailremote-window PRIVATE
+    PkgConfig::ADWAITA PkgConfig::WAYLAND_CLIENT dl pthread m)
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
   add_executable(test_media_clock ../tests/media/media_clock_contract.c)

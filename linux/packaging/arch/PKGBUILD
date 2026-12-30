@@ -6,10 +6,11 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/LewisOrton/tailremote"
 license=('AGPL-3.0-only')
 depends=('wayland' 'libpipewire' 'libei' 'wl-clipboard' 'curl' 'openssl')
-makedepends=('cmake' 'ninja' 'gcc' 'pkgconf' 'wayland-protocols' 'libdrm' 'python' 'nodejs')
+makedepends=('cmake' 'ninja' 'gcc' 'pkgconf' 'wayland-protocols' 'libdrm' 'python' 'nodejs' 'libadwaita')
 checkdepends=('x264')
 optdepends=(
     'hyprland: Wayland desktop capture and input integration'
+    'libadwaita: window with the settings (without it the built-in panel opens)'
     'libnotify: desktop notifications via notify-send'
     'waybar: Omarchy status bar module'
     'tailscale: Tailnet HTTPS access'
@@ -38,8 +39,10 @@ check() {
 package() {
     local root="${TAILREMOTE_SRC_DIR:-${startdir}/../../..}"
     install -Dm755 "${srcdir}/build/tailremote" "${pkgdir}/usr/bin/tailremote"
+    [[ ! -f "${srcdir}/build/tailremote-window" ]] ||
+        install -Dm755 "${srcdir}/build/tailremote-window" "${pkgdir}/usr/bin/tailremote-window"
     strip --strip-all -R .comment -R .note.gnu.gold-version -R .note.ABI-tag \
-        "${pkgdir}/usr/bin/tailremote"
+        "${pkgdir}/usr/bin/"*
     install -Dm644 "${root}/linux/packaging/tailremote-host.service" \
         "${pkgdir}/usr/lib/systemd/user/tailremote-host.service"
     install -Dm755 "${root}/linux/packaging/waybar-tailremote.sh" \

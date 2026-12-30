@@ -3,6 +3,10 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## Unreleased
+
+- **Linux: settings in a native window**: `tailremote` opens a GTK window with this computer's address, connected devices and your other computers on the first page, and every host setting behind the gear. The settings page in the browser stays for changing a computer from another device. Omarchy and systems without libadwaita keep the built-in panel.
+
 ## v2.5.1 (2026-12-27)
 
 > Native apps for iPad, Android, Desktop & Steam Deck: [tailremote.com/apps](https://tailremote.com/apps/) (feedback: [#179](https://github.com/LewisOrton/tailremote/issues/179)).

@@ -6,6 +6,7 @@
 #include "tr_json.h"
 #include "tr_omarchy.h"
 #include "panel/tr_panel.h"
+#include "panel/tr_panel_theme.h"
 #include "tr_settings.h"
 #include "tr_tailscale.h"
 #include "util/tr_diag.h"
@@ -595,6 +596,21 @@ static int cmd_up(int argc, char **argv) {
     return 0;
 }
 
+/* The GTK window, when it is installed and this desktop can run it. Returns when it is not. */
+static void exec_window(uint16_t port) {
+    if (tr_panel_is_omarchy_session()) return; /* the panel follows the Omarchy theme */
+    if (getenv("TAILREMOTE_PANEL_TRACE_MAPPED")) return; /* the tests of the panel itself */
+    void *adw = dlopen("libadwaita-1.so.0", RTLD_LAZY);
+    if (!adw || !dlsym(adw, "adw_alert_dialog_new")) return; /* missing or older than 1.5 */
+    char path[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - sizeof("-window"));
+    if (n <= 0) return;
+    memcpy(path + n, "-window", sizeof("-window"));
+    char number[8];
+    snprintf(number, sizeof(number), "%u", (unsigned)port);
+    execl(path, path, "--port", number, (char *)NULL);
+}
+
 static int cmd_panel(int argc, char **argv) {
     tr_panel_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
@@ -662,6 +678,7 @@ static int cmd_panel(int argc, char **argv) {
     if (cfg.render_preview_path && cfg.render_preview_path[0]) {
         return tr_panel_render_preview(&cfg);
     }
+    if (argc == 0 || (argc == 2 && strcmp(argv[0], "--port") == 0)) exec_window(cfg.host_port);
     return tr_panel_run(&cfg);
 }
 

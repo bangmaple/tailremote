@@ -45,15 +45,15 @@ void tr_panel_open_default_browser(const char *url) {
     (void)tr_proc_spawn_detached(argv, getenv("WAYLAND_DISPLAY") != NULL ? unset_display : NULL);
 }
 
-static void launch_peer_url(const char *url) {
-    if (!is_valid_http_url(url)) return;
+bool tr_panel_launch_peer_url(const char *url) {
+    if (!is_valid_http_url(url)) return false;
     char url_buf[300];
     snprintf(url_buf, sizeof(url_buf), "%s", url);
 
     if (tr_proc_find_in_path("omarchy-launch-webapp")) {
         const char *argv[] = { "omarchy-launch-webapp", url_buf, NULL };
         (void)tr_proc_spawn_detached(argv, NULL);
-        return;
+        return true;
     }
 
     char *default_desktop = NULL;
@@ -75,17 +75,18 @@ static void launch_peer_url(const char *url) {
         snprintf(app_arg, sizeof(app_arg), "--app=%s", url_buf);
         const char *argv[] = { "flatpak", "run", choice.target, app_arg, NULL };
         (void)tr_proc_spawn_detached(argv, NULL);
-        return;
+        return true;
     }
     if (choice.kind == TR_PANEL_BROWSER_NATIVE && choice.target) {
         char app_arg[320];
         snprintf(app_arg, sizeof(app_arg), "--app=%s", url_buf);
         const char *argv[] = { choice.target, app_arg, NULL };
         (void)tr_proc_spawn_detached(argv, NULL);
-        return;
+        return true;
     }
 
     tr_panel_open_default_browser(url_buf);
+    return true;
 }
 
 /* The host's own settings page, over the tailnet like any other browser. */
@@ -97,7 +98,7 @@ void tr_panel_action_settings(tr_wl_panel_t *p) {
     }
     char url[300];
     snprintf(url, sizeof(url), "%s%ssettings/", p->state.url, p->state.url[n - 1] == '/' ? "" : "/");
-    launch_peer_url(url);
+    (void)tr_panel_launch_peer_url(url);
 }
 
 typedef struct {
@@ -248,7 +249,7 @@ void tr_panel_action_peer_click(tr_wl_panel_t *p, int idx) {
     if (peer->online && peer->url[0]) {
         if (now < peer->connecting_until_ms) return;
         peer->connecting_until_ms = now + 2200;
-        launch_peer_url(peer->url);
+        (void)tr_panel_launch_peer_url(peer->url);
         p->dirty = true;
     } else if (!peer->online && peer->can_wake) {
         if (now < peer->waking_until_ms || p->wake_thread_active) return;

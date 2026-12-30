@@ -100,9 +100,13 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 mkdir -p "$STAGE_DIR" "$SHLIB_DIR"
 
 install -Dm755 "$BINARY" "${STAGE_DIR}/usr/bin/tailremote"
+# The GTK window is a program of its own, so the host works without GTK. Without it the built-in panel opens.
+if [[ -f "${BINARY}-window" ]]; then
+    install -Dm755 "${BINARY}-window" "${STAGE_DIR}/usr/bin/tailremote-window"
+fi
 if command -v strip >/dev/null 2>&1; then
     strip --strip-all -R .comment -R .note.gnu.gold-version -R .note.ABI-tag \
-        "${STAGE_DIR}/usr/bin/tailremote"
+        "${STAGE_DIR}/usr/bin/"*
 fi
 
 install -Dm644 "${SOURCE_DIR}/linux/packaging/tailremote-host.service" \
@@ -161,9 +165,9 @@ fi
 
 SW_CODEC_RECOMMENDS="libx264-165 | libx264-164 | libx264-163 | libopenh264-8 | libopenh264-7 | libopenh264-6"
 if [[ "$ARCH" == "amd64" ]]; then
-    RECOMMENDS="libva2, libva-drm2, mesa-va-drivers, intel-media-va-driver, ${SW_CODEC_RECOMMENDS}, xdg-desktop-portal, wl-clipboard"
+    RECOMMENDS="libva2, libva-drm2, mesa-va-drivers, intel-media-va-driver, ${SW_CODEC_RECOMMENDS}, xdg-desktop-portal, wl-clipboard, libadwaita-1-0"
 else
-    RECOMMENDS="libva2, libva-drm2, mesa-va-drivers, ${SW_CODEC_RECOMMENDS}, xdg-desktop-portal, wl-clipboard"
+    RECOMMENDS="libva2, libva-drm2, mesa-va-drivers, ${SW_CODEC_RECOMMENDS}, xdg-desktop-portal, wl-clipboard, libadwaita-1-0"
 fi
 
 install -dm755 "${STAGE_DIR}/DEBIAN"

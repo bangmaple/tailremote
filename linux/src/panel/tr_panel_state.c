@@ -312,7 +312,7 @@ bool tr_panel_local_http_request(uint16_t port, const char *method, const char *
         snprintf(local_hdr, sizeof(local_hdr), "%s: %s\r\n", TR_LOCAL_KEY_HEADER, local_key);
     }
 
-    char req[1280];
+    char req[2560]; /* the longest list of allowed addresses fits */
     int rlen = 0;
     if (json_body) {
         size_t blen = strlen(json_body);
