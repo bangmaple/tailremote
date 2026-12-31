@@ -8,7 +8,7 @@ final class Core: @unchecked Sendable {
     /// Events
     static let open: Int32 = 0, closed: Int32 = 1, video: Int32 = 2, sound: Int32 = 3, text: Int32 = 4, binary: Int32 = 5
     /// Channels
-    static let input: Int32 = 0, mouse: Int32 = 1
+    static let input: Int32 = 0, mouse: Int32 = 1, camera: Int32 = 3
 
     private final class Box {
         let handler: Handler
@@ -40,6 +40,8 @@ final class Core: @unchecked Sendable {
     func send(_ channel: Int32, _ data: [UInt8]) { _ = with { tr_core_send($0, channel, data, data.count) } }
     func voice(_ samples: UnsafePointer<Float>, _ count: Int) { _ = with { tr_core_voice($0, samples, count) } }
 
+    var cameraWaiting: Int { with { Int(tr_core_camera_waiting($0)) } ?? 0 }
+
     /// Waits for the thread of the events, so never from an event and not on the main thread.
     func close() {
         lock.lock()
@@ -70,6 +72,7 @@ final class Remote: ObservableObject {
         /// 0 without an answer.
         var status = 0
         var json: [String: Any] = [:]
+        var data = Data()
         var error: String { json["error"] as? String ?? "" }
         var code: String { json["code"] as? String ?? "" }
         var asksForCode: Bool { status == 401 || json["authRequired"] as? Bool == true }
@@ -82,6 +85,8 @@ final class Remote: ObservableObject {
     private(set) var wasLive = false
     private(set) var status: [String: Any] = [:]
     var options: Options
+    /// Files the computer copied last, from hosts that tell it this way.
+    var offered: [(name: String, token: String)] = []
     /// The computer sends sound only when it was asked for at the start.
     private(set) var askedForSound = false
 
@@ -136,6 +141,12 @@ final class Remote: ObservableObject {
     func microphone() -> (UnsafePointer<Float>, Int) -> Void {
         let core = core
         return { core?.voice($0, $1) }
+    }
+
+    /// Both are used on the camera's thread.
+    func camera() -> (send: ([UInt8]) -> Void, waiting: () -> Int) {
+        let core = core
+        return ({ core?.send(Core.camera, $0) }, { core?.cameraWaiting ?? 0 })
     }
 
     func again(switchDirection: Bool = false) {
@@ -327,6 +338,9 @@ final class Remote: ObservableObject {
                 } else if data.count >= 2, data[0] == 0x11, data.count >= 2 + Int(data[1]) {
                     let shape = String(decoding: data[2..<2 + Int(data[1])], as: UTF8.self)
                     main { $0.shaped(shape) }
+                } else if let kind = data.first, [0x12, 0x13, 0x15].contains(kind) {
+                    let files = kind == 0x13 ? Wire.files(Array(data)) : []
+                    main { $0.offered = files }
                 }
             default: break
             }
@@ -355,29 +369,77 @@ final class Remote: ObservableObject {
 
     /// In a task of its own, so it finishes also when the step around it was cancelled.
     func request(_ method: String, _ path: String, _ body: [String: Any]? = nil, wait: Double = 15) async -> Reply {
+        await request(method, path, data: body.flatMap { try? JSONSerialization.data(withJSONObject: $0) }, "application/json", wait: wait)
+    }
+
+    func request(_ method: String, _ path: String, data: Data?, _ type: String, wait: Double) async -> Reply {
         await Task {
             guard var request = await prepare(method, path, wait: wait) else { return Reply() }
-            if let body {
-                request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if let data {
+                request.httpBody = data
+                request.setValue(type, forHTTPHeaderField: "Content-Type")
             }
-            guard let (data, response) = try? await AgentsHost.session.data(for: request), let response = response as? HTTPURLResponse, let url = request.url else { return Reply() }
+            guard let (data, response) = try? await AgentsHost.read(request, 64 << 20), let response = response as? HTTPURLResponse, let url = request.url else { return Reply() }
             // One computer must not set the sign-in of another.
             for cookie in HTTPCookie.cookies(withResponseHeaderFields: response.allHeaderFields as? [String: String] ?? [:], for: url)
             where cookie.domain.lowercased().trimmingCharacters(in: ["[", "]"]) == url.host?.lowercased().trimmingCharacters(in: ["[", "]"]) {
                 await Self.cookies.setCookie(cookie)
             }
-            return Reply(status: response.statusCode, json: (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:])
+            return Reply(status: response.statusCode, json: (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:], data: data)
         }.value
     }
 
-    /// Into the downloads of the computer.
-    func upload(_ file: URL) async -> Bool {
-        guard var request = await prepare("POST", "/api/files/upload", wait: 60) else { return false }
+    static func escaped(_ text: String) -> String { text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "" }
+
+    /// Files from computers. A session removes its own at the end, the next start of the app what is left.
+    static let folders = FileManager.default.temporaryDirectory.appendingPathComponent("computers")
+    private let folder = folders.appendingPathComponent(UUID().uuidString)
+
+    /// Without the ten minutes that every other answer has: a large file takes longer.
+    private static let files: URLSession = {
+        let config = AgentsHost.session.configuration
+        config.timeoutIntervalForResource = 24 * 3600
+        return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+    }()
+
+    func removeFiles() { try? FileManager.default.removeItem(at: folder) }
+
+    /// The file, or what went wrong.
+    func download(_ path: String, _ name: String) async -> (URL?, String) {
+        let failed = words("That did not work.")
+        guard let request = await prepare("GET", path, wait: 60), let (got, response) = try? await Self.files.download(for: request) else { return (nil, failed) }
+        defer { try? FileManager.default.removeItem(at: got) }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status != 200 {
+            let said = try? FileHandle(forReadingFrom: got).read(upToCount: 4096)
+            let error = said.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["error"] as? String ?? ""
+            return (nil, error.isEmpty ? failed : error)
+        }
+        // The name comes from the computer and must stay a name.
+        let last = name.components(separatedBy: CharacterSet(charactersIn: "/\\\0")).last ?? "", own = folder.appendingPathComponent(UUID().uuidString)
+        let file = own.appendingPathComponent(last.isEmpty || last == "." || last == ".." ? "file" : last)
+        guard !Task.isCancelled,
+              (try? FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)) != nil,
+              (try? FileManager.default.moveItem(at: got, to: file)) != nil else { return (nil, failed) }
+        return (file, "")
+    }
+
+    func upload(_ file: URL) async -> Bool { (200..<300).contains(await upload(file, to: "downloads").status) }
+
+    /// Uploading alone leaves the clipboard of the computer as it is; the second request puts the file there.
+    func uploadToClipboard(_ file: URL) async -> Reply {
+        let sent = await upload(file, to: "clipboard")
+        guard (200..<300).contains(sent.status), let path = sent.json["path"] as? String, !Task.isCancelled else { return sent.status == 200 ? Reply(status: 0) : sent }
+        return await request("POST", "/api/clipboard", ["files": [path]])
+    }
+
+    private func upload(_ file: URL, to destination: String) async -> Reply {
+        guard var request = await prepare("POST", "/api/files/upload", wait: 60) else { return Reply(status: 0) }
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         request.setValue(file.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .alphanumerics), forHTTPHeaderField: "X-Filename")
-        request.setValue("downloads", forHTTPHeaderField: "X-Destination")
-        guard let (_, response) = try? await AgentsHost.session.upload(for: request, fromFile: file) else { return false }
-        return (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 0)
+        request.setValue(destination, forHTTPHeaderField: "X-Destination")
+        request.setValue(UUID().uuidString, forHTTPHeaderField: "X-Transfer-Id")
+        guard let (data, response) = try? await Self.files.upload(for: request, fromFile: file) else { return Reply(status: 0) }
+        return Reply(status: (response as? HTTPURLResponse)?.statusCode ?? 0, json: (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:], data: data)
     }
 }

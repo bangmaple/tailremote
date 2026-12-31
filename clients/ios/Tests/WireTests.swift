@@ -24,6 +24,20 @@ struct WireTests {
         same(Wire.Change("ab", "abc").type, "c")
         same(Wire.Change("a😀", "a😁").erase, 1)
         same(Wire.Change("abc", "").erase, 3)
+        same(Wire.pad(1, Wire.Pad(buttons: 0x1002, triggers: [1, 0.5], sticks: [0, 1, -1, 2])),
+             [0x24, 1, 1, 2, 0x10, 255, 128, 0, 0, 255, 127, 1, 128, 255, 127])
+        same(Wire.pad(2, nil), [0x24, 2] + [UInt8](repeating: 0, count: 13))
+        // Leaning to the right by 45 degrees.
+        same(Wire.pen(.down, 0, 1, pressure: 0.5, height: .pi / 4, turn: 0, 7), [9, 1, 0, 0, 255, 255, 0, 128, 45, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0])
+        same(Wire.pen(.move, 0, 0, pressure: 2, height: .pi / 2, turn: 1, 1), [9, 2, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0])
+        let film = Wire.film(258, 1280, 720, [UInt8](repeating: 5, count: 16001))
+        same(film.map(\.count), [16009, 10])
+        same(film[1], [0x22, 2, 1, 1, 2, 0, 5, 208, 2, 5])
+        same(Wire.film(0, 1, 1, [UInt8](repeating: 0, count: 64 * 16000 + 1)).count, 0)
+        let file: [UInt8] = [3, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0x61, 0x62, 1, 0, 0x63]
+        same(Wire.files([0x13, 1, 0] + file).map { [$0.name, $0.token] }, [["c", "ab"]])
+        same(Wire.files([0x13, 2, 0] + file).count, 0)
+        same(Wire.files([0x13, 255]).count, 0)
         print("OK")
     }
 }

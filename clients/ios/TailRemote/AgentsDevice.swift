@@ -275,6 +275,30 @@ enum AnnexB {
         return sample
     }
 
+    /// What an encoder made, with the sets before a key picture.
+    static func bytes(_ sample: CMSampleBuffer) -> [UInt8]? {
+        guard let block = CMSampleBufferGetDataBuffer(sample), let format = CMSampleBufferGetFormatDescription(sample) else { return nil }
+        var data = [UInt8](repeating: 0, count: CMBlockBufferGetDataLength(block)), found: [UInt8] = []
+        guard CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: data.count, destination: &data) == noErr else { return nil }
+        let code: [UInt8] = [0, 0, 0, 1], all = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]]
+        if all?.first?[kCMSampleAttachmentKey_NotSync] as? Bool != true {
+            for index in 0..<2 {
+                var set: UnsafePointer<UInt8>?, size = 0
+                guard CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, parameterSetIndex: index, parameterSetPointerOut: &set, parameterSetSizeOut: &size,
+                                                                         parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr else { return nil }
+                found += code + UnsafeBufferPointer(start: set, count: size)
+            }
+        }
+        var at = 0
+        while at + 4 <= data.count {
+            let size = data[at..<at + 4].reduce(0) { $0 << 8 | Int($1) }
+            guard size <= data.count - at - 4 else { return nil }
+            found += code + data[at + 4..<at + 4 + size]
+            at += 4 + size
+        }
+        return found
+    }
+
     /// Shown when it arrives, not at a time.
     static func atOnce(_ sample: CMSampleBuffer) {
         let all = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary]

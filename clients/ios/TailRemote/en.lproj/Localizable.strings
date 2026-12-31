@@ -187,7 +187,6 @@
 "The session was opened on another device." = "The session was opened on another device.";
 "The microphone is not allowed." = "The microphone is not allowed.";
 "That did not work." = "That did not work.";
-"There is no text to paste." = "There is no text to paste.";
 "Sending %@" = "Sending %@";
 "%@ was not sent." = "%@ was not sent.";
 "Files sent: %d" = "Files sent: %d";
@@ -224,3 +223,15 @@
 "Addresses of TailRemote pages that may read, start and type into agents here, separated by spaces." = "Addresses of TailRemote pages that may read, start and type into agents here, separated by spaces.";
 "No limit" = "No limit";
 "Nothing yet." = "Nothing yet.";
+"The camera is not allowed." = "The camera is not allowed.";
+"There is nothing to paste." = "There is nothing to paste.";
+"Sending the picture" = "Sending the picture";
+"Copy from this computer" = "Copy from this computer";
+"Files on this computer" = "Files on this computer";
+"Loading %@" = "Loading %@";
+"Files that did not load: %d" = "Files that did not load: %d";
+"Copied" = "Copied";
+"The clipboard of the computer is empty." = "The clipboard of the computer is empty.";
+"Folder above" = "Folder above";
+"This folder is empty." = "This folder is empty.";
+"The camera stopped." = "The camera stopped.";

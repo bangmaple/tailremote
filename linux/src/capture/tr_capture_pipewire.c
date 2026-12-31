@@ -460,9 +460,6 @@ tr_capture_pw_t *tr_capture_pw_create_ex(tr_portal_session_t *portal, uint32_t n
     atomic_init(&pw->stopping, false);
     atomic_init(&pw->has_loop_tid, false);
     tr_pw_cursor_state_init(&pw->cursor, show_cursor);
-    tr_cursor_theme_settings(&pw->theme);
-    pw->cursor.shapes = malloc(sizeof(*pw->cursor.shapes));
-    if (pw->cursor.shapes) tr_cursor_hash_load(pw->cursor.shapes, &pw->theme);
 
     pw->loop = pw_thread_loop_new("tailremote-pw-cap", NULL);
     if (!pw->loop) {

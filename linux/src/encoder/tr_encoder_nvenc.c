@@ -93,6 +93,9 @@ void *tr_nvenc_create(const tr_encoder_cfg_t *cfg, tr_packet_cb on_pkt, void *us
     if (!cfg || !on_pkt || cfg->width == 0 || cfg->height == 0 || (cfg->hdr && cfg->codec != TR_CODEC_HEVC)) {
         return NULL;
     }
+    /* Hidden on purpose, and cuInit would search 20 ms for a GPU at every new encoder. */
+    const char *gpus = getenv("CUDA_VISIBLE_DEVICES");
+    if (gpus && !*gpus) return NULL;
 
     tr_nvenc_ctx_t *enc = (tr_nvenc_ctx_t *)calloc(1, sizeof(*enc));
     if (!enc) {

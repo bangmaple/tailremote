@@ -4,6 +4,8 @@ import UIKit
 /// The picture of the computer, and what fingers, a mouse and keys do to it.
 final class RemoteView: UIView, UITextViewDelegate, UIPointerInteractionDelegate {
     var linux = false
+    /// The computer takes a pen with pressure and tilt. Otherwise it is a finger.
+    var takesPen = false
     /// The finger is the pointer. Otherwise the screen is a trackpad.
     var direct = false
     /// Modifiers for the next key, from the key row.
@@ -192,6 +194,8 @@ final class RemoteView: UIView, UITextViewDelegate, UIPointerInteractionDelegate
     // Fingers.
 
     private var fingers: [UITouch] = []
+    /// The hand rests on the screen while the pen draws.
+    private var drawing = false
     private var last = CGPoint.zero, start = CGPoint.zero
     private var lastTime = 0.0, spread = 0.0, speed = 0.0
     private var most = 0
@@ -203,6 +207,13 @@ final class RemoteView: UIView, UITextViewDelegate, UIPointerInteractionDelegate
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let mouse = touches.first(where: { $0.type == .indirectPointer }) { return click(mouse, event) }
+        if let pen = pencil(touches) {
+            forgetText()
+            letGoFingers()
+            drawing = true
+            return draw(pen, .down, event)
+        }
+        if drawing { return }
         for touch in touches {
             fingers.append(touch)
             most = max(fingers.count, fingers.count == 1 ? 1 : most)
@@ -235,12 +246,15 @@ final class RemoteView: UIView, UITextViewDelegate, UIPointerInteractionDelegate
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let mouse = touches.first(where: { $0.type == .indirectPointer }) { return click(mouse, event) }
+        if let pen = pencil(touches) { return draw(pen, .move, event) }
         guard let first = fingers.first else { return }
         if most == 1 { one(first) } else if fingers.count >= 2 { more(first.timestamp) }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         if touches.contains(where: { $0.type == .indirectPointer }) { return releaseButtons() }
+        if let pen = pencil(touches) { drawing = false; return draw(pen, .up, event) }
+        if fingers.isEmpty { return }
         fingers.removeAll(where: touches.contains)
         guard fingers.isEmpty, let time = touches.first?.timestamp else { return }
         holding?.cancel()
@@ -251,6 +265,11 @@ final class RemoteView: UIView, UITextViewDelegate, UIPointerInteractionDelegate
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let pen = pencil(touches) { drawing = false; return draw(pen, .away, event) }
+        letGoFingers()
+    }
+
+    private func letGoFingers() {
         fingers = []
         holding?.cancel()
         releaseButtons()
@@ -347,6 +366,23 @@ final class RemoteView: UIView, UITextViewDelegate, UIPointerInteractionDelegate
     private func endFling() {
         link?.invalidate()
         link = nil
+    }
+
+    // A pen.
+
+    private func pencil(_ touches: Set<UITouch>) -> UITouch? { takesPen ? touches.first { $0.type == .pencil } : nil }
+
+    private func draw(_ pen: UITouch, _ phase: Wire.Pen, _ event: UIEvent?) {
+        guard wide > 0, high > 0 else { return }
+        // Several places come in one event. A lost one would be a corner in the line, so all go on the safe channel.
+        for touch in phase == .move ? event?.coalescedTouches(for: pen) ?? [pen] : [pen] {
+            let at = touch.preciseLocation(in: self)
+            x = min(max((at.x - left) / wide, 0), 1)
+            y = min(max((at.y - top) / high, 0), 1)
+            remote.send(Core.input, Wire.pen(phase, x, y, pressure: touch.maximumPossibleForce > 0 ? touch.force / touch.maximumPossibleForce : 0,
+                                             height: touch.altitudeAngle, turn: touch.azimuthAngle(in: self), next()))
+        }
+        place()
     }
 
     // A real mouse or trackpad.

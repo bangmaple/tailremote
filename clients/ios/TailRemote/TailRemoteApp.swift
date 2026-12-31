@@ -15,6 +15,7 @@ final class Menus: UIResponder, UIApplicationDelegate {
     /// Here, because an answer from a notification can start the app without its screen.
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         UNUserNotificationCenter.current().delegate = AskWatch.shared
+        try? FileManager.default.removeItem(at: Remote.folders)
         return true
     }
 

@@ -187,7 +187,6 @@
 "The session was opened on another device." = "Phiên này đã được mở trên thiết bị khác.";
 "The microphone is not allowed." = "Chưa được phép dùng micrô.";
 "That did not work." = "Không thực hiện được.";
-"There is no text to paste." = "Không có văn bản để dán.";
 "Sending %@" = "Đang gửi %@";
 "%@ was not sent." = "Chưa gửi được %@.";
 "Files sent: %d" = "Đã gửi %d tệp";
@@ -224,3 +223,15 @@
 "Addresses of TailRemote pages that may read, start and type into agents here, separated by spaces." = "Địa chỉ các trang TailRemote được đọc, mở và nhập vào trợ lý AI ở máy này, cách nhau bằng dấu cách.";
 "No limit" = "Không giới hạn";
 "Nothing yet." = "Chưa có gì.";
+"The camera is not allowed." = "Camera chưa được cho phép.";
+"There is nothing to paste." = "Không có gì để dán.";
+"Sending the picture" = "Đang gửi ảnh";
+"Copy from this computer" = "Sao chép từ máy tính này";
+"Files on this computer" = "Tệp trên máy tính này";
+"Loading %@" = "Đang tải %@";
+"Files that did not load: %d" = "Số tệp không tải được: %d";
+"Copied" = "Đã sao chép";
+"The clipboard of the computer is empty." = "Bảng nhớ tạm của máy tính đang trống.";
+"Folder above" = "Thư mục cha";
+"This folder is empty." = "Thư mục này trống.";
+"The camera stopped." = "Camera đã dừng.";

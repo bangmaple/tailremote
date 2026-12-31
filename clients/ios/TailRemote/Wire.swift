@@ -39,6 +39,60 @@ enum Wire {
         return [7] + bytes(UInt16(part.count)) + part
     }
 
+    /// Triggers are 0 to 1, sticks -1 to 1 with up and right positive: left x, left y, right x, right y.
+    struct Pad {
+        var buttons: UInt16 = 0
+        var triggers: [Float] = [0, 0]
+        var sticks: [Float] = [0, 0, 0, 0]
+    }
+
+    /// A game controller. Without a state it is gone.
+    static func pad(_ place: Int, _ pad: Pad?) -> [UInt8] {
+        let now = pad ?? Pad()
+        return [0x24, UInt8(place), pad == nil ? 0 : 1] + bytes(now.buttons) + now.triggers.map { UInt8((min(max($0, 0), 1) * 255).rounded()) }
+            + now.sticks.flatMap { bytes(Int16((min(max($0, -1), 1) * 32767).rounded())) }
+    }
+
+    enum Pen: UInt8 { case away = 0, down = 1, move = 2, up = 3 }
+
+    /// `height` is the angle to the glass and `turn` the one on it, both in radians.
+    static func pen(_ phase: Pen, _ x: Double, _ y: Double, pressure: Double, height: Double, turn: Double, _ number: UInt32) -> [UInt8] {
+        let tilt = [cos(turn), sin(turn)].flatMap { bytes(Int16((atan2($0, tan(height)) * 180 / .pi).rounded())) }
+        return [9, phase.rawValue] + place(x, y) + bytes(UInt16((min(max(pressure, 0), 1) * 65535).rounded())) + tilt + [0, 0, 0, 0] + bytes(number)
+    }
+
+    /// A picture of the camera in parts. None when it is too large to send.
+    static func film(_ number: UInt16, _ width: UInt16, _ height: UInt16, _ picture: [UInt8]) -> [[UInt8]] {
+        let size = 16000, parts = (picture.count + size - 1) / size
+        guard parts <= 64 else { return [] }
+        return (0..<parts).map { part in
+            let head: [UInt8] = [0x22] + bytes(number) + [UInt8(part), UInt8(parts)]
+            return head + bytes(width) + bytes(height) + picture[(part * size)..<min(picture.count, (part + 1) * size)]
+        }
+    }
+
+    static let filmEnd: [UInt8] = [0x22, 0, 0, 0, 0]
+
+    /// Files the computer has just copied: their names, and what to ask for them with.
+    static func files(_ data: [UInt8]) -> [(name: String, token: String)] {
+        var at = 1, found: [(name: String, token: String)] = []
+        func take(_ count: Int) -> ArraySlice<UInt8>? {
+            guard count <= data.count - at else { return nil }
+            defer { at += count }
+            return data[at..<at + count]
+        }
+        func text() -> String? {
+            guard let size = take(2) else { return nil }
+            return take(Int(size.first!) | Int(size.last!) << 8).map { String(decoding: $0, as: UTF8.self) }
+        }
+        guard data.first == 0x13, let count = take(2) else { return [] }
+        for _ in 0..<(Int(count.first!) | Int(count.last!) << 8) {
+            guard take(8) != nil, let token = text(), let name = text() else { return [] }
+            found.append((name, token))
+        }
+        return found
+    }
+
     /// From the raw value of UIKeyModifierFlags.
     static func mods(_ flags: Int) -> UInt8 {
         (flags & 1 << 17 != 0 ? shift : 0) | (flags & 1 << 18 != 0 ? control : 0) | (flags & 1 << 19 != 0 ? alt : 0) | (flags & 1 << 20 != 0 ? meta : 0)

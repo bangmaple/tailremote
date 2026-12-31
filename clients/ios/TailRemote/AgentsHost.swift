@@ -72,12 +72,16 @@ final class AgentsHost {
 
     private var home: String?
 
-    private nonisolated static func read(_ request: URLRequest, _ limit: Int64) async throws -> (Data, URLResponse)? {
+    /// Nil when the answer is larger than the limit, also when its length was not told.
+    nonisolated static func read(_ request: URLRequest, _ limit: Int64) async throws -> (Data, URLResponse)? {
         let (bytes, response) = try await session.bytes(for: request)
         guard response.expectedContentLength <= limit else { bytes.task.cancel(); return nil }
         var data = Data()
         data.reserveCapacity(Int(max(0, min(response.expectedContentLength, limit))))
-        for try await byte in bytes { data.append(byte) }
+        for try await byte in bytes {
+            guard data.count < limit else { bytes.task.cancel(); return nil }
+            data.append(byte)
+        }
         return (data, response)
     }
 

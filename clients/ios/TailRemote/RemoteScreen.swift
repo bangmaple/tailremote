@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import PhotosUI
+import QuickLook
 import SwiftUI
 
 /// A session and what the user chose for it.
@@ -10,12 +11,20 @@ final class RemoteModel: ObservableObject {
     let view: RemoteView
     @Published private(set) var typing = false
     @Published private(set) var recording = false
+    @Published private(set) var filming = false
+    /// Files from the computer's clipboard, to look at and to share.
+    @Published var opened: URL?
+    private(set) var copied: [URL] = []
     @Published private(set) var notice: String?
     @Published var direct: Bool { didSet { view.direct = direct } }
     @Published var dataSaver: Bool { didSet { tellStream() } }
     private var microphone: Microphone?
+    private var camera: FilmCamera?
+    private let pads = Gamepads()
     /// Out of sight the connection stays, but quiet and small.
     private var quiet = false
+    /// Counts the taps on camera and microphone: an old answer to a permission question must not switch them on.
+    private var asked = 0
     private var watches: [AnyCancellable] = []
 
     init(_ address: URL, _ prefs: [String: String]) {
@@ -33,17 +42,31 @@ final class RemoteModel: ObservableObject {
         view.heldChanged = { [weak self] in self?.objectWillChange.send() }
         watches = [
             remote.objectWillChange.sink { [weak self] in self?.objectWillChange.send() },
-            remote.$state.removeDuplicates().sink { [weak self] in if $0 == .live { self?.live() } else { self?.record(false) } },
+            remote.$state.removeDuplicates().sink { [weak self] in if $0 == .live { self?.live() } else { self?.silence() } },
         ]
     }
 
     private func live() {
         view.linux = remote.platform == "linux"
-        // The microphone belongs to the connection before.
-        record(false)
+        view.takesPen = remote.status["stylus"] as? Bool == true
+        // They belong to the connection before.
+        silence()
         if quiet { return tellStream() }
+        listen()
         if dataSaver { tellStream() }
         view.becomeFirstResponder()
+    }
+
+    /// Nothing more from this phone's microphone, camera and game controllers.
+    private func silence() {
+        record(false)
+        film(false)
+        pads.stop()
+    }
+
+    private func listen() {
+        guard remote.status["gamepad"] as? Bool == true else { return }
+        pads.start { [remote] in remote.send(Core.input, $0) }
     }
 
     func hide(_ on: Bool) {
@@ -53,8 +76,9 @@ final class RemoteModel: ObservableObject {
             view.letGo()
             view.endEditing(true)
             view.resignFirstResponder()
-            record(false)
+            silence()
         } else if remote.state == .live {
+            listen()
             view.becomeFirstResponder()
         }
         remote.mute(on || !remote.options.sound)
@@ -64,8 +88,9 @@ final class RemoteModel: ObservableObject {
 
     func close() {
         view.letGo()
-        record(false)
-        uploads.forEach { $0.cancel() }
+        silence()
+        tasks.forEach { $0.cancel() }
+        remote.removeFiles()
         remote.stop()
     }
 
@@ -89,10 +114,12 @@ final class RemoteModel: ObservableObject {
         microphone?.stop()
         microphone = nil
         recording = false
+        asked += 1
         guard on else { return }
+        let mine = asked
         AVCaptureDevice.requestAccess(for: .audio) { allowed in
             DispatchQueue.main.async { [weak self] in
-                guard let self, !quiet, microphone == nil else { return }
+                guard let self, mine == asked, !quiet, microphone == nil else { return }
                 guard allowed else { return say(words("The microphone is not allowed.")) }
                 microphone = try? Microphone(remote.microphone())
                 recording = microphone != nil
@@ -101,14 +128,98 @@ final class RemoteModel: ObservableObject {
         }
     }
 
+    func film(_ on: Bool) {
+        camera?.stop()
+        camera = nil
+        filming = false
+        asked += 1
+        guard on else { return }
+        let mine = asked
+        AVCaptureDevice.requestAccess(for: .video) { allowed in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, mine == asked, !quiet, remote.state == .live, camera == nil else { return }
+                guard allowed else { return say(words("The camera is not allowed.")) }
+                let to = remote.camera()
+                camera = try? FilmCamera(send: to.send, waiting: to.waiting) { [weak self] in
+                    self?.film(false)
+                    self?.say(words("The camera stopped."))
+                }
+                filming = camera != nil
+                if !filming { say(words("That did not work.")) }
+            }
+        }
+    }
+
     func paste() {
-        guard let text = UIPasteboard.general.string, !text.isEmpty else { return say(words("There is no text to paste.")) }
-        Task {
-            let reply = await remote.request("POST", "/api/clipboard", ["text": text])
-            guard reply.status == 200 else { return say(reply.error.isEmpty ? words("That did not work.") : reply.error) }
-            view.held = remote.platform == "macos" ? Wire.meta : Wire.control
-            view.stroke("KeyV")
-            view.forgetText()
+        let board = UIPasteboard.general
+        if board.hasImages, let picture = board.image { return start { await $0.paste(picture) } }
+        guard let text = board.string, !text.isEmpty else { return say(words("There is nothing to paste.")) }
+        start { model in model.pasted(await model.remote.request("POST", "/api/clipboard", ["text": text])) }
+    }
+
+    /// As a picture where the computer takes one and it is small enough (4 MiB), otherwise as a file.
+    private func paste(_ picture: UIImage) async {
+        say(words("Sending the picture"))
+        let linux = remote.platform == "linux"
+        let (png, jpeg) = await Task.detached { () -> (Data?, Data?) in
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = picture.scale
+            // A photo knows which way is up; a PNG does not.
+            let png = linux ? UIGraphicsImageRenderer(size: picture.size, format: format).pngData { _ in picture.draw(at: .zero) } : nil
+            return png.map { $0.count <= 4 << 20 } == true ? (png, nil) : (nil, picture.jpegData(compressionQuality: 0.9))
+        }.value
+        if Task.isCancelled { return }
+        if let png { return pasted(await remote.request("POST", "/api/clipboard/image", data: png, "image/png", wait: 30)) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), file = folder.appendingPathComponent("picture.jpg")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        guard let jpeg, (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil, (try? jpeg.write(to: file)) != nil else {
+            return say(words("That did not work."))
+        }
+        pasted(await remote.uploadToClipboard(file))
+    }
+
+    private func pasted(_ reply: Remote.Reply) {
+        if Task.isCancelled { return }
+        guard reply.status == 200 else { return say(reply.error.isEmpty ? words("That did not work.") : reply.error) }
+        // What the computer had copied before is no longer on its clipboard.
+        remote.offered = []
+        notice = nil
+        if quiet { return }
+        view.held = remote.platform == "macos" ? Wire.meta : Wire.control
+        view.stroke("KeyV")
+        view.forgetText()
+    }
+
+    /// Only when the user asks for it: a computer does not write to the phone's clipboard by itself.
+    func copy() {
+        start { model in
+            let remote = model.remote, reply = await remote.request("GET", "/api/clipboard")
+            if Task.isCancelled { return }
+            guard reply.status == 200 else { return model.say(reply.error.isEmpty ? words("That did not work.") : reply.error) }
+            let paths = (reply.json["files"] as? [String] ?? []).map { ("/api/files/get?path=" + Remote.escaped($0), $0) }
+            let files = paths.isEmpty ? remote.offered.map { ("/api/files/download?token=" + Remote.escaped($0.token), $0.name) } : paths
+            if !files.isEmpty {
+                var got: [URL] = []
+                for (path, name) in files.prefix(100) {
+                    model.say(words("Loading %@", (name as NSString).lastPathComponent))
+                    if let file = await remote.download(path, name).0 { got.append(file) }
+                    if Task.isCancelled { return }
+                }
+                if got.count < files.count { model.say(words("Files that did not load: %d", files.count - got.count)) } else { model.notice = nil }
+                model.copied = got
+                model.opened = got.first
+            } else if let text = reply.json["text"] as? String, !text.isEmpty {
+                UIPasteboard.general.string = text
+                model.say(words("Copied"))
+            } else if reply.json["image"] as? Bool == true {
+                let picture = await remote.request("GET", "/api/clipboard/image", wait: 30)
+                if Task.isCancelled { return }
+                guard picture.status == 200, UIImage(data: picture.data) != nil else { return model.say(words("That did not work.")) }
+                UIPasteboard.general.setData(picture.data, forPasteboardType: "public.png")
+                model.say(words("Copied"))
+            } else {
+                model.say(words("The clipboard of the computer is empty."))
+            }
         }
     }
 
@@ -118,9 +229,12 @@ final class RemoteModel: ObservableObject {
         view.stroke("Delete")
     }
 
-    private var uploads: [Task<Void, Never>] = []
+    private var tasks: [Task<Void, Never>] = []
 
-    func send(files: [URL]) { uploads.append(Task { await upload(files) }) }
+    /// Ends with the session.
+    private func start(_ step: @escaping @MainActor (RemoteModel) async -> Void) { tasks.append(Task { await step(self) }) }
+
+    func send(files: [URL]) { start { await $0.upload(files) } }
 
     private func upload(_ files: [URL]) async {
         var sent = 0
@@ -136,7 +250,7 @@ final class RemoteModel: ObservableObject {
     }
 
     func send(photos: [PhotosPickerItem]) {
-        uploads.append(Task {
+        start { model in
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: folder) }
@@ -147,8 +261,8 @@ final class RemoteModel: ObservableObject {
                 guard let data = try? await photo.loadTransferable(type: Data.self), (try? data.write(to: file)) != nil else { continue }
                 files.append(file)
             }
-            if files.isEmpty { say(words("That did not work.")) } else { await upload(files) }
-        })
+            if files.isEmpty { model.say(words("That did not work.")) } else { await model.upload(files) }
+        }
     }
 
     private func say(_ text: String) {
@@ -170,6 +284,7 @@ struct RemoteScreen: View {
     @State private var menu = false
     @State private var files = false
     @State private var photos = false
+    @State private var browsing = false
     @State private var chosen: [PhotosPickerItem] = []
     /// Runs once the menu is gone, because iOS shows one sheet at a time.
     @State private var after: (() -> Void)?
@@ -202,7 +317,7 @@ struct RemoteScreen: View {
         .environment(\.colorScheme, .dark)
         .onAppear { model.hide(hidden) }
         .onChange(of: hidden) { on in
-            if on { menu = false }
+            if on { menu = false; browsing = false }
             model.hide(on)
         }
         .onDisappear { model.close() }
@@ -210,8 +325,10 @@ struct RemoteScreen: View {
             RemoteMenu(model: model) { next in
                 after = next
                 menu = false
-            } files: { files = true } photos: { photos = true } act: { act($0) }
+            } files: { files = true } photos: { photos = true } browse: { browsing = true } act: { act($0) }
         }
+        .sheet(isPresented: $browsing) { RemoteFiles(remote: model.remote) }
+        .quickLookPreview($model.opened, in: model.copied)
         .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) {
             if case .success(let urls) = $0, !urls.isEmpty { model.send(files: urls) }
         }
@@ -347,6 +464,7 @@ private struct RemoteMenu: View {
     let leave: (@escaping () -> Void) -> Void
     let files: () -> Void
     let photos: () -> Void
+    let browse: () -> Void
     let act: (RemoteScreen.Action) -> Void
 
     private var remote: Remote { model.remote }
@@ -376,9 +494,14 @@ private struct RemoteMenu: View {
                 Section {
                     Toggle(isOn: option(\.sound)) { Label("Sound", systemImage: "speaker.wave.2") }
                     Toggle(isOn: Binding(get: { model.recording }, set: { model.record($0) })) { Label("Microphone", systemImage: "mic") }
+                    if remote.platform == "linux" {
+                        Toggle(isOn: Binding(get: { model.filming }, set: { model.film($0) })) { Label("Camera", systemImage: "video") }
+                    }
                 }
                 Section {
                     row("Paste from this phone", "doc.on.clipboard") { model.paste() }
+                    row("Copy from this computer", "arrow.down.doc") { model.copy() }
+                    row("Files on this computer", "folder", browse)
                     row("Send files", "square.and.arrow.up", files)
                     row("Send photos", "photo", photos)
                     row("Ctrl+Alt+Del", "command") { model.secureKeys() }
