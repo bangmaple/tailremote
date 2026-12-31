@@ -1388,6 +1388,7 @@ function start() {
     };
     window.addEventListener('message', (event) => {
       if (event.source !== window.parent || event.origin !== location.origin || event.data !== 'agents-open') return;
+      renew();
       minimized = false;
       refreshAll();
     });
@@ -1532,7 +1533,19 @@ function start() {
     document.body.classList.toggle('keyboard', window.innerHeight - window.visualViewport.height > 120);
     window.scrollTo(0, 0);
   });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll(); });
+  // The phone apps keep this page for days, because closing it only hides it.
+  const version = () => Promise.all(['/agents/', '/agents/agents.css', '/agents/agents.js'].map(async (path) => {
+    const response = await fetch(path, { cache: 'no-store' });
+    if (!response.ok) throw new Error(response.statusText);
+    return response.text();
+  })).then((parts) => parts.join(''), () => '');
+  const first = version();
+  async function renew() {
+    const [before, now] = [await first, await version()];
+    const busy = $('message').value || files.length || attached || document.querySelector('dialog[open]');
+    if (before && now && before !== now && !busy) location.reload();
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshAll(); renew(); } });
   document.body.classList.toggle('open', location.hash.length > 1);
   refreshAll();
 }
