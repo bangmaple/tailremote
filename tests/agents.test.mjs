@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { duration, tidy, changed, turnStart, matching, detail, withFiles, groupSessions, mergeTools, messageView, keyOf, parseHosts, cleanReply, markdown } from '../web/agents/agents.js';
+import { duration, rewoundTo, tidy, changed, turnStart, matching, detail, withFiles, groupSessions, mergeTools, messageView, keyOf, parseHosts, cleanReply, markdown } from '../web/agents/agents.js';
 
 const now = new Date(2026, 0, 10, 12).getTime();
 const at = (days) => now / 1000 - days * 86400;
@@ -143,4 +143,20 @@ test('commands that start with the typed letters come first', () => {
   assert.equal(matching(list, '/').length, 3);
   assert.deepEqual(matching(list, '/model x'), []);
   assert.deepEqual(matching(list, 'mod'), []);
+});
+
+test('a rewind in the terminal is found on its screen', () => {
+  const items = [
+    { at: 1, user: true, text: 'Reply only: one' }, { at: 2, user: false, text: 'one' },
+    { at: 3, user: true, text: 'Reply only: two' }, { at: 4, user: false, text: 'two' },
+    { at: 5, user: true, text: 'Reply only: three' }, { at: 6, user: false, text: 'three' },
+  ];
+  const screen = (shown, draft = '') => rewoundTo({ conversation: `\n Claude Code v2.1.358\n\n${shown}\n`, draft }, items);
+  assert.equal(screen('❯ Reply only: one\n\n● one', ' Reply only: two \n'), 3);
+  assert.equal(screen('❯ Reply only: two\n\n● two'), 5);
+  assert.equal(screen('', 'Reply only: one'), 1);
+  assert.equal(screen('❯ Reply only: three\n\n● three', 'Reply only: two'), null);
+  assert.equal(screen('❯ something else'), null);
+  assert.equal(screen(''), null);
+  assert.equal(rewoundTo({ conversation: '', draft: '' }, []), null);
 });

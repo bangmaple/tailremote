@@ -84,7 +84,7 @@ static void put_live(const char *rel, pid_t pid, const char *id, const char *sta
     assert(f && fgets(stat, sizeof(stat), f) && fclose(f) == 0);
     char *p = strtok_r(strrchr(stat, ')') + 1, " ", &save);
     for (int i = 3; i < 22; ++i) p = strtok_r(NULL, " ", &save);
-    snprintf(json, sizeof(json), "{\"pid\":%d,\"procStart\":\"%s\",\"sessionId\":\"%s\",\"status\":\"%s\"}", (int)pid, p, id, status);
+    snprintf(json, sizeof(json), "{\"pid\":%d,\"procStart\":\"%s\",\"sessionId\":\"%s\",\"status\":\"%s\",\"statusUpdatedAt\":9999999999999}", (int)pid, p, id, status);
     put(rel, json);
 }
 
@@ -328,6 +328,27 @@ static void test_notices(void) {
     v = messages(N, 0);
     const tr_jv_t *queue = tr_jv_get(v, "queue");
     assert(tr_jv_len(queue) == 1 && !strcmp(tr_jv_str(tr_jv_at(queue, 0), ""), "two"));
+    assert(!tr_jv_get(v, "rested"));
+    tr_json_free(v);
+
+    /* One noted without its text leaves with it, and must not take the place of the next one. */
+    put(".claude/projects/p/" N ".jsonl",
+        SAID("1", "null", "first") QUEUE("enqueue", "") QUEUE("remove", ",\"content\":\"named late\"")
+        QUEUE("enqueue", ",\"content\":\"read\"") QUEUE("dequeue", "")
+        QUEUE("enqueue", "") QUEUE("enqueue", ",\"content\":\"read too\"") QUEUE("dequeue", "")
+        SAID("2", "\"" R "1\"", "read too") QUEUE("enqueue", ",\"content\":\"read\""));
+    v = messages(N, 0);
+    queue = tr_jv_get(v, "queue");
+    assert(tr_jv_len(queue) == 1 && !strcmp(tr_jv_str(tr_jv_at(queue, 0), ""), "read"));
+    tr_json_free(v);
+    FILE *more = fopen(at(".claude/projects/p/" N ".jsonl"), "a");
+    assert(more && fputs(QUEUE("enqueue", ",\"content\":\"back to the box\"") QUEUE("popAll", ""), more) >= 0 && fclose(more) == 0);
+    v = messages(N, 0);
+    assert(tr_jv_len(tr_jv_get(v, "queue")) == 0);
+    tr_json_free(v);
+    put_live(".claude/sessions/77.json", getpid(), N, "idle");
+    v = messages(N, 0);
+    assert(tr_jv_i64(tr_jv_get(v, "rested"), 0) == 9999999999999 && tr_jv_len(tr_jv_get(v, "queue")) == 0);
     tr_json_free(v);
     assert(tr_agents_set_plugin(home, "/bin", N, "--all", "user", true) == 400);
     assert(tr_agents_set_plugin(home, "/bin", N, "a@b", "all", true) == 400);

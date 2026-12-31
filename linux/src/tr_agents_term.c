@@ -314,6 +314,7 @@ static int message_window(const char *home, const char *id, const char *paste) {
 /* Ctrl U, for a few lines. Claude Code takes many more at once for a paste. Ctrl Y in the terminal brings the text back. */
 #define CLEAR "\x15\x15\x15\x15\x15\x15\x15\x15"
 static int clear_input(const char *home, const char *id);
+static void stash_input(const char *home, const char *id);
 
 static int send_message(const char *home, const char *id, const char *text, bool command) {
     size_t len = text ? strlen(text) : 0;
@@ -333,7 +334,9 @@ static int send_message(const char *home, const char *id, const char *text, bool
     /* display-message also succeeds for a session that tmux does not have. */
     if (!tr_agents_term_exists(id)) {
         const char *state;
-        int status = !command ? 200 : !tr_agents_live(home, id, &state) ? 404 : !strcmp(state, "waiting") ? 409 : clear_input(home, id);
+        int status = !tr_agents_live(home, id, &state) ? 404 : !strcmp(state, "waiting") ? 409 : 200;
+        if (status == 200 && command) status = clear_input(home, id);
+        else if (status == 200) stash_input(home, id);
         if (status == 200) status = message_window(home, id, paste);
         free(paste);
         return status;
@@ -341,6 +344,7 @@ static int send_message(const char *home, const char *id, const char *text, bool
     /* Only Claude Code's questions are recognised, so Enter could answer one of another agent. */
     int status = !run(which, agent, sizeof(agent)) ? 404 : strcmp(agent, "claude\n") ? 403 : asking(id);
     if (status == 200 && command) status = clear_input(home, id);
+    else if (status == 200) stash_input(home, id);
     if (status == 200) status = input_tmux(id, paste);
     free(paste);
     if (status != 200) return status;
@@ -535,6 +539,25 @@ static int clear_input(const char *home, const char *id) {
     return status;
 }
 
+/* Ctrl S: Claude Code puts what is typed there aside and brings it back after the next message. In an empty input the
+   key brings back what was put aside earlier, so another text there goes back again. */
+static void stash_input(const char *home, const char *id) {
+    char *old = NULL;
+    for (int i = 0; i < 4; ++i) {
+        char *screen = plain_screen(home, id), *now = draft_of(screen);
+        free(screen);
+        const char *text = now ? strstr(now, "❯") : NULL;
+        if (text) text += strlen("❯");
+        /* What the key does not change is the hint of an empty input. A shell command there has another sign. */
+        bool done = !now || (text && !text[strspn(text, " \n\u00a0")]) || (old && !strcmp(now, old));
+        free(old);
+        old = now;
+        if (done || press(home, id, "\x13") != 200) break;
+        usleep(200000);
+    }
+    free(old);
+}
+
 /* Whether the marked line of the menu is this message. The menu shows its first line, with "…" when there is more. */
 static bool marks(const char *menu, const char *text) {
     const char *line = strstr(menu, "❯ ");
@@ -706,17 +729,28 @@ static void write_question(tr_jb_t *jb, char *menu) {
 int tr_agents_term_working(tr_jb_t *jb, const char *home, const char *id) {
     static const char *const signs[] = {"·", "✢", "✳", "✶", "✻", "✽", "●", "*"};
     if (!tr_agents_valid_id(id)) return 400;
-    if (!tr_agents_live(home, id, NULL)) return 404;
+    const char *state;
+    if (!tr_agents_live(home, id, &state)) return 404;
     char *screen = plain_screen(home, id);
     if (!screen) return 500;
     char line[300] = "", *menu = menu_of(screen);
     if (menu) menu = strdup(menu);
+    tr_jb_obj_begin(jb);
+    /* What shows of the conversation, and what is typed under it, tell where a rewind went. */
+    char *draft = menu || strcmp(state, "idle") ? NULL : draft_of(screen);
+    if (draft) {
+        char *said = strndup(screen, (size_t)(strstr(screen, draft) - screen));
+        const char *typed = strstr(draft, "❯");
+        tr_jb_kv_str(jb, "conversation", said ? said : "");
+        tr_jb_kv_str(jb, "draft", typed ? typed + strlen("❯") : "");
+        free(said);
+    }
+    free(draft);
     for (char *p = screen, *save = NULL; (p = strtok_r(p, "\n", &save)); p = NULL)
         for (size_t i = 0; i < sizeof(signs) / sizeof(*signs); ++i)
             if (!strncmp(p, signs[i], strlen(signs[i])) && p[strlen(signs[i])] == ' ' && (strstr(p, "…") || strstr(p, "retrying")))
                 snprintf(line, sizeof(line), "%s", p + strlen(signs[i]) + 1);
     free(screen);
-    tr_jb_obj_begin(jb);
     tr_jb_kv_str(jb, "line", line);
     write_question(jb, menu);
     tr_jb_obj_end(jb);

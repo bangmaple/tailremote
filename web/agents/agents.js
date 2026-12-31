@@ -2,6 +2,31 @@ import { extractClipboardData, readClipboardPayload } from '../clipboard-data.js
 import { createVoice } from './voice.js';
 
 const NAMES = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
+const ICONS = {
+  image: 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 7a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM21 15l-3.1-3.1a2 2 0 0 0-2.8 0L6 21',
+  file: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7zM14 2v4a2 2 0 0 0 2 2h4',
+  paste: 'M9 2h6a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2',
+  history: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l4 2',
+  sliders: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4',
+  model: 'M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3z',
+  effort: 'm12 14 4-4M3.3 19a10 10 0 1 1 17.4 0',
+  server: 'M4 2h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM4 14h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2zM6 6h.01M6 18h.01',
+  plug: 'M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z',
+  book: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5zM6.5 17A2.5 2.5 0 0 0 4 19.5 2.5 2.5 0 0 0 6.5 22H20v-5',
+  person: 'M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2M12 3a4 4 0 1 1 0 8 4 4 0 0 1 0-8z',
+  people: 'M9 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM2 21a7 7 0 0 1 14 0M17 4.5a4 4 0 0 1 0 7M22 21a7 7 0 0 0-4-6.3',
+  terminal: 'm4 17 6-6-6-6M12 19h8',
+  pencil: 'M21.2 6.8a2.8 2.8 0 0 0-4-4L3.8 16.2 2 22l5.8-1.8zM15 5l4 4',
+  screen: 'M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM8 21h8M12 17v4',
+  stop: 'M6 5h12a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z',
+  trash: 'M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
+  blank: '',
+  cross: 'M18 6 6 18M6 6l12 12',
+  back: 'm15 18-6-6 6-6',
+  next: 'm9 18 6-6-6-6',
+  check: 'M20 6 9 17l-5-5',
+};
 const STATUS = { busy: 'Working', idle: 'Waiting', waiting: 'Asking', closed: 'Closed' };
 
 /** "https://name[:port]" addresses of other computers, one per line. */
@@ -119,6 +144,37 @@ const same = (x, y) => {
   return x === y || (n > 300 && x.slice(0, n) === y.slice(0, n));
 };
 
+const letters = (text) => text.replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
+
+/**
+ * The place of the first message that a rewind in the terminal took away, or null. Claude Code saves nothing about it,
+ * so this compares what the terminal shows with `items`: { at, user, text } of the page, oldest first.
+ */
+export function rewoundTo({ conversation, draft }, items) {
+  const turns = [];
+  for (const { at, user, text } of items) {
+    if (user) turns.push({ at, text: letters(text), end: '' });
+    else if (turns.length && text) turns.at(-1).end = letters(text).slice(-30);
+  }
+  const lines = conversation.split('\n');
+  const from = lines.findLastIndex((line) => line.startsWith('\u276f '));
+  const prompt = from < 0 ? '' : letters(lines[from]);
+  const below = letters(lines.slice(from + 1).join(''));
+  const typed = letters(draft);
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const { text, end } = turns[i];
+    // Without the message itself in sight, a short answer such as "Done" proves nothing.
+    if (prompt ? !text.startsWith(prompt) : end.length < 20) continue;
+    const shows = end && below.includes(end);
+    const next = turns[i + 1];
+    if (!next) {
+      if (shows || !end) return null;
+    } else if (shows || (prompt && typed && typed === next.text)) return next.at;
+  }
+  // Back to before the first message: nothing but the greeting is left.
+  return !prompt && typed && typed === turns[0]?.text && /Claude Code v\d/.test(conversation) ? turns[0].at : null;
+}
+
 /** Joins agent messages that only used tools, which can be dozens in a row. */
 export function mergeTools(messages) {
   const merged = [];
@@ -141,6 +197,16 @@ function element(tag, className, text) {
   if (className) node.className = className;
   if (text) node.textContent = text;
   return node;
+}
+
+function icon(name, className = '') {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  if (className) svg.setAttribute('class', className);
+  svg.append(document.createElementNS('http://www.w3.org/2000/svg', 'path'));
+  svg.firstChild.setAttribute('d', ICONS[name]);
+  return svg;
 }
 
 /** "5 min", then the time of today, then the date. */
@@ -240,7 +306,7 @@ export function messageView(message, showTools) {
   const counts = new Map();
   for (const tool of message.tools || []) counts.set(tool, (counts.get(tool) || 0) + 1);
   const tools = [...counts].map(([tool, n]) => (n > 1 ? `${tool} ${n} times` : tool)).join(', ');
-  const time = message.text && when(message.time);
+  if (message.text && when(message.time)) view.title = when(message.time);
   if (tools && showTools && message.at.length) {
     const box = element('details', 'meta');
     const list = element('div');
@@ -248,7 +314,6 @@ export function messageView(message, showTools) {
     box.ontoggle = () => { if (box.open && !list.dataset.done) showTools(message.at, list); };
     view.append(box);
   } else if (tools) view.append(element('p', 'meta', `Used ${tools}`));
-  else if (time) view.append(element('p', 'meta', time));
   return view;
 }
 
@@ -312,7 +377,8 @@ function start() {
   let agents = []; // that the open conversation started and that still run
   let agentsAt = 0;
   let viewed = null; // the one of them whose conversation is open
-  let chips = '';
+  let rested = 0; // when the agent last did something without writing it down
+  let filter = ''; // of the list: '', 'live' or 'closed'
   let files = []; // for the next message: { file, url, path, host }
   let started = null; // A new conversation is not in the list until the agent saves it.
   let term = null;
@@ -441,6 +507,24 @@ function start() {
     }
   }
 
+  /** A finger that stays on a row opens its menu, like a click on its button with a mouse. */
+  function onHold(node, run) {
+    let timer = 0;
+    let held = false;
+    let from = null;
+    const end = () => clearTimeout(timer);
+    node.addEventListener('pointerdown', (event) => {
+      held = false;
+      from = event;
+      if (event.pointerType === 'mouse') return;
+      timer = setTimeout(() => { held = true; run(); }, 500);
+    });
+    node.addEventListener('pointermove', (event) => { if (from && Math.hypot(event.clientX - from.clientX, event.clientY - from.clientY) > 10) end(); });
+    for (const name of ['pointerup', 'pointercancel', 'pointerleave']) node.addEventListener(name, end);
+    node.addEventListener('click', (event) => { if (held) event.preventDefault(); });
+    node.addEventListener('contextmenu', (event) => { if (from && from.pointerType !== 'mouse') event.preventDefault(); });
+  }
+
   /** Rows stay the same elements while the list keeps its order, so a poll never takes one away under a finger. */
   function rowOf(item) {
     const key = keyOf(item);
@@ -448,24 +532,22 @@ function start() {
       const row = element('div', 'row');
       const link = element('a', 'session');
       link.href = `#${key}`;
-      link.append(element('strong'), element('span'), element('span'), element('span', 'model'));
-      const more = $('more').cloneNode(true);
-      more.removeAttribute('id');
-      more.hidden = false;
-      more.classList.add('rowMore');
+      link.append(element('strong'), element('span'), element('span'));
+      const more = element('button', 'iconButton rowMore');
+      more.type = 'button';
+      more.append(icon('more'));
       more.onclick = () => openMenu(key);
+      onHold(link, () => openMenu(key));
       row.append(link, more);
       rows.set(key, row);
     }
     const row = rows.get(key);
     const [link, more] = row.children;
-    const [title, folder, state, model] = link.children;
+    const [title, state, folder] = link.children;
     title.textContent = item.title;
-    folder.textContent = (item.agent === 'claude' ? '' : `${NAMES[item.agent]} in `) + place(item);
+    folder.textContent = [(item.agent === 'claude' ? '' : `${NAMES[item.agent]} in `) + place(item), detail({ model: item.model, effort: item.effort })].filter(Boolean).join(', ');
     state.textContent = item.status === 'closed' ? when(item.updated * 1000) : STATUS[item.status];
-    state.className = item.status;
-    model.textContent = detail(item);
-    model.hidden = !model.textContent;
+    state.className = `state ${item.status}`;
     more.setAttribute('aria-label', `More for ${item.title}`);
     if (key === current) link.setAttribute('aria-current', 'true');
     else link.removeAttribute('aria-current');
@@ -474,7 +556,7 @@ function start() {
 
   function drawList() {
     if (!loaded) return;
-    const groups = groupSessions(sessions, { status: document.querySelector('[name=status]:checked').value, text: $('search').value });
+    const groups = groupSessions(sessions, { status: filter, text: $('search').value });
     const nodes = groups.map(({ label, sessions: items }) => [label, items.map(rowOf)]);
     const next = JSON.stringify(groups.map(({ label, sessions: items }) => [label, items.map(keyOf)]));
     if (next !== layout) $('sessions').replaceChildren(...nodes.flatMap(([label, items]) => [element('h2', '', label), ...items]));
@@ -482,7 +564,7 @@ function start() {
     const problems = [...failed].map(([host, message]) => (host ? `${new URL(host).hostname}: ${message}` : message)).join(' ');
     // Only this computer can be turned on from here, and only when no other one has something to show.
     const off = !sessions.length && /^Turned off/.test(problems);
-    $('listState').textContent = problems || (sessions.length ? 'No conversation matches.' : 'No conversations yet. Start one with New.');
+    $('listState').textContent = problems || (sessions.length ? 'No conversation matches.' : 'No conversations yet.');
     $('off').hidden = !off;
     $('filters').hidden = off;
     $('listState').hidden = off || (!problems && groups.length > 0);
@@ -499,18 +581,13 @@ function start() {
       if (key === current) link.setAttribute('aria-current', 'page');
       const close = element('button', 'iconButton');
       close.type = 'button';
-      close.append(cross());
+      close.append(icon('cross'));
       close.setAttribute('aria-label', `Close tab ${link.textContent}`);
       close.onclick = () => closeTab(key);
       tab.append(link, close);
       return tab;
     }));
   }
-  const cross = () => {
-    const svg = $('more').firstElementChild.cloneNode(true);
-    svg.firstElementChild.setAttribute('d', 'M18 6 6 18M6 6l12 12');
-    return svg;
-  };
   function closeTab(key) {
     tabs = tabs.filter((other) => other !== key);
     if (key === current) location.hash = tabs.at(-1) || '';
@@ -519,28 +596,29 @@ function start() {
 
   function drawTitle() {
     const found = session();
-    $('title').textContent = found?.title || '';
-    $('folder').textContent = found ? place(found) : '';
+    const status = viewed ? '' : found?.status || '';
+    $('title').textContent = viewed?.title || found?.title || '';
     $('chatHeader').hidden = !current;
-    $('more').hidden = !found;
+    $('more').hidden = !found || Boolean(viewed);
     // Only Claude's messages can be read, so the others have just the terminal.
     // A running one that is open in another window goes on there; its messages show here and go to that window.
-    const away = elsewhere(found);
-    $('terminal').hidden = !found || (Boolean(attached) && found.agent !== 'claude');
-    $('terminal').textContent = attached ? 'Chat' : found?.terminal || away ? 'Terminal' : 'Resume';
-    $('composer').hidden = !(found?.terminal || away) || found.agent !== 'claude' || Boolean(attached) || Boolean(viewed);
-    $('chatStatus').textContent = found ? STATUS[found.status] || '' : '';
-    $('chatStatus').className = found?.status || '';
-    const hint = found?.status === 'waiting' && work?.choices?.length ? '' : found?.status !== 'waiting' ? (away ? 'Goes to the open window on the computer, together with anything already typed there.' : '') : 'The agent is asking a question. Open Terminal to answer it.';
-    if ($('askHint').textContent !== hint) $('askHint').textContent = hint;
-    const known = { ...(viewed || found), ...about };
-    $('model').textContent = detail(known);
-    $('controlsText').textContent = detail({ model: known.model, effort: known.effort }) || 'Agent settings';
-    drawAgents();
-    $('info').hidden = !current || (!$('model').textContent && $('agents').hidden);
+    const chat = Boolean(found) && found.agent === 'claude' && !attached && !viewed;
+    const running = Boolean(found) && (found.terminal || elsewhere(found));
+    $('composer').hidden = !chat || !running;
+    $('resume').hidden = !chat || running;
+    $('chatStatus').textContent = STATUS[status] || '';
+    $('chatStatus').className = status;
+    $('askHint').hidden = status !== 'waiting' || Boolean(work?.choices?.length);
+    const { context, window: most } = { ...(viewed || found), ...about };
+    const percent = context > 0 && most > 0 ? Math.min(100, Math.round((100 * context) / most)) : -1;
+    $('usage').hidden = percent < 0;
+    $('usage').setAttribute('aria-label', `Context ${percent}% used`);
+    $('used').textContent = percent;
+    $('ring').style.strokeDasharray = `${percent} 100`;
+    const helpers = agents.length;
+    $('agents').hidden = !helpers || Boolean(viewed);
+    $('agents').textContent = helpers === 1 ? '1 subagent' : `${helpers} subagents`;
   }
-
-  /** The buttons stay the same elements while the same agents run, so that a tap never misses. */
   // A new row above or below the chat, or the keyboard, makes it lower: stay at the newest message.
   let height = 0;
   new ResizeObserver(() => {
@@ -549,28 +627,28 @@ function start() {
     height = scroll.clientHeight;
   }).observe($('scroll'));
 
-  function drawAgents() {
-    const all = viewed && !agents.some(({ id }) => id === viewed.id) ? [...agents, { ...viewed, done: true }] : agents;
-    const items = viewed ? [{ id: '', title: 'Main conversation' }, ...all] : all;
-    const ids = JSON.stringify(items.map(({ id }) => id));
-    $('agents').hidden = !items.length || Boolean(attached);
-    if (ids !== chips) {
-      $('agents').replaceChildren(...items.map(({ id }) => {
-        const button = element('button');
-        button.type = 'button';
-        button.append(element('strong'), element('span'));
-        button.onclick = () => view(id);
-        return button;
-      }));
-    }
-    chips = ids;
-    items.forEach((item, i) => {
-      const button = $('agents').children[i];
-      button.children[0].textContent = item.title;
-      button.children[1].textContent = item.done ? 'Finished' : item.id && (detail(item) || 'Starting');
-      button.setAttribute('aria-pressed', String(item.id === (viewed?.id || '')));
-    });
+  function openAgents() {
+    return sheet('Subagents', agents.map((item) => ({ label: item.title, note: detail(item) || 'Starting', next: true, run: () => view(item.id) })));
   }
+  $('agents').onclick = openAgents;
+
+  $('usage').onclick = () => {
+    const known = { ...(viewed || session()), ...about };
+    sheet('Context', [
+      { label: 'Used', value: detail({ context: known.context, window: known.window }).replace('context ', '') },
+      { label: 'Model', icon: 'model', value: known.model || 'Unknown' },
+      { label: 'Effort', icon: 'effort', value: known.effort || 'Default' },
+      ...($('composer').hidden ? [] : [{ label: 'Agent settings', icon: 'sliders', gap: true, next: true, run: openControls }]),
+    ]);
+  };
+
+  // Out of a subagent or the terminal the arrow leads back to the conversation, and from there to the list.
+  $('toList').onclick = (event) => {
+    if (!viewed && (!attached || session()?.agent !== 'claude' || isNew())) return;
+    event.preventDefault();
+    if (viewed) view('');
+    else showChat();
+  };
 
   function view(id) {
     if (id === (viewed?.id || '')) return;
@@ -680,11 +758,11 @@ function start() {
   function drawWork() {
     const status = session()?.status || 'closed';
     const busy = status === 'busy' && !viewed && !attached;
-    // A message that never shows up was taken by something else, such as a command that leaves no trace.
-    const lost = status === 'busy' || status === 'waiting' ? [] : sent.filter(({ at }) => Date.now() - at > 10000);
+    // What is neither in the conversation nor waiting was taken by something else, such as a command that leaves no trace.
+    const lost = sent.filter(({ at, text }) => Date.now() - at > 10000 && !queued.some((other) => same(other.trim(), text)));
     if (lost.length) {
       sent = sent.filter((item) => !lost.includes(item));
-      if (lost.some(({ command }) => !command)) $('sendState').textContent = 'The agent did not confirm your message. Look at the terminal.';
+      if (status !== 'busy' && status !== 'waiting' && lost.some(({ command }) => !command)) $('sendState').textContent = 'The agent did not confirm your message. Look at the terminal.';
     }
     const texts = [...queued, ...sent.map(({ text }) => text).filter((text) => !queued.some((other) => same(other.trim(), text)))];
     const list = JSON.stringify([texts, busy]);
@@ -774,7 +852,7 @@ function start() {
       drawList();
       drawTitle();
     }
-    if (!page.messages) return;
+    if (!page.messages) { noticeRewind(page.rested); return; }
     // An older host has no such field and sends all messages each time, so it is asked less often.
     size = Number(page.size) || 0;
     learn(page);
@@ -786,6 +864,20 @@ function start() {
       if ($('messages').childElementCount) $('chatState').hidden = true;
     });
     drawWork();
+    noticeRewind(page.rested);
+  }
+
+  /** `at`: when the agent last did something without writing it down, such as a rewind in its terminal. */
+  async function noticeRewind(at) {
+    if (!at || at === rested) return;
+    rested = at;
+    const mine = generation;
+    const screen = await api(current, 'working').catch(() => null);
+    if (mine !== generation || !screen?.conversation) return;
+    const place = rewoundTo(screen, [...$('messages').children].map((view) => ({
+      at: view.from, user: view.classList.contains('user'), text: view.querySelector('.text, .rich')?.textContent || '',
+    })));
+    if (place !== null) dropFrom(place);
   }
 
   /** Takes messages from this place on off the page, except those in `keep`. */
@@ -859,6 +951,7 @@ function start() {
     retry = null;
     work = null;
     lookedAt = 0;
+    rested = 0;
     drawQuestion();
     drawWork();
     $('sendState').textContent = '';
@@ -931,20 +1024,34 @@ function start() {
   }
   $('askCancel').onclick = () => $('ask').close();
 
-  /** Shows a list. A row is { label, note, danger, run }; its error stays in the sheet, and `run` returns true to keep it open. */
-  function sheet(title, items, { back, note = '' } = {}) {
+  /** A row of a sheet or of the suggestions. Without `run` it only tells something. */
+  function rowView({ label, note, value, icon: name, danger, gap, next, run }) {
+    const row = element(run ? 'button' : 'div', `choice${danger ? ' danger' : ''}${gap ? ' gap' : ''}`);
+    if (run) row.type = 'button';
+    const words = element('span', 'words');
+    words.append(element('strong', '', label), ...(note ? [element('span', '', note)] : []));
+    row.append(...(name ? [icon(name)] : []), words, ...(value ? [element('span', 'value', value)] : []), ...(next ? [icon('next', 'next')] : []));
+    return row;
+  }
+
+  /**
+   * Shows a list. A row is { label, note, value, icon, danger, gap, next, run }; its error stays in the sheet, and `run`
+   * returns true to keep it open. `at` makes it a small menu: 'plus' over the message box, 'more' or 'filter' under the header.
+   */
+  function sheet(title, items, { back, note = '', at = '' } = {}) {
     const mine = ++sheets;
+    $('menu').className = at;
     $('menuTitle').textContent = title;
     $('menuNote').textContent = note;
-    $('menuBack').hidden = !back;
-    $('menuBack').onclick = back || null;
+    $('menuBack').replaceChildren(icon(back ? 'back' : 'cross'));
+    $('menuBack').setAttribute('aria-label', back ? 'Back' : 'Close');
+    $('menuBack').onclick = back || (() => $('menu').close());
     $('menuSearch').hidden = items.length <= 10;
     $('menuSearch').value = '';
-    const views = items.map(({ label, note: about, danger, run }) => {
-      const button = element('button', `choice${danger ? ' danger' : ''}`);
-      button.type = 'button';
-      button.append(element('strong', '', label), ...(about ? [element('span', '', about)] : []));
-      button.onclick = async () => {
+    const views = items.map((item) => {
+      const { run } = item;
+      const button = rowView(item);
+      if (run) button.onclick = async () => {
         $('menuNote').textContent = '';
         $('menuItems').inert = true;
         try {
@@ -984,11 +1091,12 @@ function start() {
   async function deliver(key, text) {
     const command = /^\/[\w:-]+(\s|$)/.test(text);
     // The computers' clocks differ a little.
-    const mine = { text: text.trim(), after: Date.now() - 60000, at: Date.now(), command };
+    const mine = { text: text.trim(), after: Date.now() - 60000, at: Infinity, command };
     if (key === current) { sent = [...sent, mine]; drawWork(); $('scroll').scrollTop = $('scroll').scrollHeight; }
     try {
       // The computer types one thing after the other, which can take longer than a usual request.
       await api(key, command ? 'command' : 'message', { text: command ? text.trim() : text }, 60000);
+      mine.at = Date.now();
     } catch (error) {
       sent = sent.filter((item) => item !== mine);
       drawWork();
@@ -1024,14 +1132,14 @@ function start() {
     const nameOfProfile = (dir) => profiles.find((item) => item.dir === dir)?.name || dir;
     const on = (list) => `${list.filter((item) => item.on).length} of ${list.length} on`;
     const servers = () => sheet('MCP servers', offer.mcp.map(({ name, on: running }) => ({
-      label: name, note: running ? 'On' : 'Off',
+      label: name, value: running ? 'On' : 'Off', next: true,
       run: () => sheet(name, [
         { label: running ? 'Turn off' : 'Turn on', run: () => run(`/mcp ${running ? 'disable' : 'enable'} ${name}`) },
         ...(running ? [{ label: 'Connect again', run: () => run(`/mcp reconnect ${name}`) }] : []),
       ], { back: servers }),
     })), { back });
     const plugins = () => sheet('Plugins', offer.plugins.map((item) => ({
-      label: item.id, note: `${item.on ? 'On' : 'Off'}, ${item.scope}`,
+      label: item.id, note: item.scope, value: item.on ? 'On' : 'Off',
       run: async () => {
         await api(key, 'plugin', { plugin: item.id, scope: item.scope, on: !item.on }, 60000);
         item.on = !item.on;
@@ -1039,21 +1147,21 @@ function start() {
       },
     })), { back, note: 'Tap one to turn it on or off.' });
     const settings = () => sheet('Settings', offer.config.map(({ key: name, values }) => ({
-      label: name, note: values.join(', '),
+      label: name, note: values.join(', '), next: true,
       run: () => (values.length ? sheet(name, values.map((value) => ({ label: value, run: () => run(`/config ${name}=${value}`) })), { back: settings })
         : ask({ title: name, label: 'Value', value: '', action: 'Save', run: (value) => run(`/config ${name}=${value}`) })),
     })), { back });
     sheet('Agent settings', [
-      { label: 'Model', note: known.model, run: () => sheet('Model', offer.models.map(({ value, name, text }) => ({ label: name, note: text, run: () => run(`/model ${value}`) })), { back, note: 'New conversations start with it too.' }) },
-      { label: 'Effort', note: known.effort, run: () => sheet('Effort', [...(model?.efforts || []), 'auto'].map((value) => ({ label: value, run: () => run(`/effort ${value}`) })), { back, note: 'New conversations start with it too.' }) },
-      { label: 'MCP servers', note: on(offer.mcp), run: servers },
-      { label: 'Plugins', note: on(offer.plugins), run: plugins },
-      { label: 'Skills', note: 'Use one, or turn them on and off', run: () => sheet('Skills', [
+      { label: 'Model', icon: 'model', value: known.model, next: true, run: () => sheet('Model', offer.models.map(({ value, name, text }) => ({ label: name, note: text, run: () => run(`/model ${value}`) })), { back, note: 'New conversations start with it too.' }) },
+      { label: 'Effort', icon: 'effort', value: known.effort, next: true, run: () => sheet('Effort', [...(model?.efforts || []), 'auto'].map((value) => ({ label: value, value: value === known.effort ? 'Now' : '', run: () => run(`/effort ${value}`) })), { back, note: 'New conversations start with it too.' }) },
+      { label: 'MCP servers', icon: 'server', value: on(offer.mcp), gap: true, next: true, run: servers },
+      { label: 'Plugins', icon: 'plug', value: on(offer.plugins), next: true, run: plugins },
+      { label: 'Skills', icon: 'book', next: true, run: () => sheet('Skills', [
         { label: 'Turn skills on or off', note: 'Opens the list in the terminal', run: async () => { await deliver(key, '/skills'); choices = null; attach(key); } },
         ...offer.commands.filter(({ builtin }) => !builtin).map(({ name, text }) => ({ label: `/${name}`, note: text, run: () => fillMessage(`/${name} `) })),
       ], { back }) },
-      { label: 'Settings', note: 'Claude Code\u2019s /config', run: settings },
-      { label: 'Profile', note: nameOfProfile(offer.profile), run: () => sheet('Profile', profiles.filter(({ dir }) => dir !== offer.profile).map(({ name, dir }) => ({
+      { label: 'Settings', icon: 'sliders', value: '/config', gap: true, next: true, run: settings },
+      { label: 'Profile', icon: 'person', value: nameOfProfile(offer.profile), next: true, run: () => sheet('Profile', profiles.filter(({ dir }) => dir !== offer.profile).map(({ name, dir }) => ({
         label: name,
         run: () => ask({
           title: `Go on with the profile ${name}?`, action: 'Switch',
@@ -1067,18 +1175,17 @@ function start() {
       })), { back, note: `Now: ${nameOfProfile(offer.profile)}` }) },
     ]);
   }
-  $('controls').onclick = openControls;
 
   /** Earlier messages, newest first. */
   function openHistory() {
     const key = current;
     const more = before && { label: 'Load older', run: async () => { await loadMessages(false); return openHistory(); } };
     return sheet('Earlier messages', [...[...own].reverse().map((item) => ({
-      label: item.text, note: when(item.time), run: () => sheet(item.text, [
-        { label: 'Send again', run: () => deliver(key, item.text) },
-        { label: 'Put in the message box', run: () => fillMessage(item.text) },
-        ...(item.command ? [] : [{ label: 'Rewind to before this message', run: () => rewind(key, item) }]),
-      ], { back: openHistory }),
+      label: item.text, note: when(item.time), next: true, run: () => sheet('Message', [
+        { label: 'Send again', icon: 'history', run: () => deliver(key, item.text) },
+        { label: 'Put in the message box', icon: 'pencil', run: () => fillMessage(item.text) },
+        ...(item.command ? [] : [{ label: 'Rewind to before this message', icon: 'back', run: () => rewind(key, item) }]),
+      ], { back: openHistory, note: item.text.slice(0, 300) }),
     })), ...(more ? [more] : [])], { note: own.length ? '' : 'No messages yet' });
   }
   async function rewind(key, item) {
@@ -1095,7 +1202,16 @@ function start() {
       },
     })), { back: openHistory, note: item.text.slice(0, 200) });
   }
-  $('history').onclick = openHistory;
+  $('plus').onclick = () => {
+    const known = { ...session(), ...about };
+    sheet('Add', [
+      { label: 'Photos', icon: 'image', run: () => $('photos').click() },
+      { label: 'Files', icon: 'file', run: () => $('picker').click() },
+      { label: 'Paste', icon: 'paste', run: paste },
+      { label: 'Earlier messages', icon: 'history', gap: true, run: openHistory },
+      { label: 'Agent settings', icon: 'sliders', note: detail({ model: known.model, effort: known.effort }), run: openControls },
+    ], { at: 'plus' });
+  };
 
   /** Commands that fit what is typed. */
   async function suggest() {
@@ -1119,9 +1235,8 @@ function start() {
     suggested = matching(list, typed());
     active = 0;
     draw(...suggested.map(({ name, text, hint }, i) => {
-      const button = element('button', `choice${i ? '' : ' active'}`);
-      button.type = 'button';
-      button.append(element('strong', '', `/${name}${hint ? ` ${hint}` : ''}`), element('span', '', text));
+      const button = rowView({ label: `/${name}${hint ? ` ${hint}` : ''}`, note: text, run: true });
+      button.classList.toggle('active', !i);
       button.onclick = () => fillMessage(`/${name} `);
       return button;
     }));
@@ -1143,26 +1258,33 @@ function start() {
     const found = lookup(key);
     if (!found) return;
     const items = [];
-    if (found.agent === 'claude') items.push({ label: 'Rename', run: () => ask({
+    const open = key === current;
+    if (open && !attached && (found.terminal || elsewhere(found))) items.push({ label: 'Terminal', icon: 'terminal', run: () => attach(key) });
+    if (open && agents.length) items.push({ label: 'Subagents', icon: 'people', value: String(agents.length), run: openAgents });
+    if (found.agent === 'claude') items.push({ label: 'Rename', icon: 'pencil', gap: items.length > 0, run: () => ask({
       title: 'Rename conversation', action: 'Save', value: found.title,
       run: async (title) => { await api(key, 'rename', { title }); refresh(found.host); },
     }) });
     if (found.terminal) {
-      items.push({ label: 'Show on the computer', run: async () => { await api(key, 'show', {}); } });
-      items.push({ label: 'Stop', danger: true, run: () => ask({
+      items.push({ label: 'Show on the computer', icon: 'screen', run: async () => { await api(key, 'show', {}); } });
+      items.push({ label: 'Stop', icon: 'stop', gap: true, danger: true, run: () => ask({
         title: 'Stop this agent?', text: `"${found.title}" ends now. The conversation stays in the list.`, action: 'Stop', danger: true,
         run: async () => { await api(key, 'stop', {}); if (started && key === keyOf(started)) started = null; closeTab(key); refresh(found.host); },
       }) });
     } else if (found.status === 'closed') {
-      items.push({ label: 'Delete', danger: true, run: () => ask({
+      items.push({ label: 'Delete', icon: 'trash', gap: true, danger: true, run: () => ask({
         title: 'Delete this conversation?', text: `"${found.title}" moves to the trash of the computer.`, action: 'Delete', danger: true,
         run: async () => { await api(key, 'delete', {}); closeTab(key); refresh(found.host); },
       }) });
     }
-    sheet(found.title, items);
+    sheet(found.title, items, { note: open ? place(found) : `${found.title}, ${place(found)}`, at: open ? 'more' : '' });
   }
   $('more').onclick = () => openMenu(current);
-  $('menu').onclick = (event) => { if (event.target === $('menu')) $('menu').close(); };
+  // The finger that opened the menu by staying on a row lifts over the backdrop; that must not close it.
+  let pressed = null;
+  $('menu').onpointerdown = (event) => { pressed = event.target; };
+  $('menu').onclick = (event) => { if (event.target === $('menu') && pressed === $('menu')) $('menu').close(); };
+  $('menu').addEventListener('close', () => { pressed = null; });
 
   let typedFirst = '';
   const voice = createVoice({
@@ -1208,7 +1330,7 @@ function start() {
       }
       const remove = element('button', 'iconButton');
       remove.type = 'button';
-      remove.append(cross());
+      remove.append(icon('cross'));
       remove.setAttribute('aria-label', `Remove ${item.file.name}`);
       remove.onclick = () => dropFiles([item]);
       chip.append(element('span', '', item.file.name), remove);
@@ -1233,8 +1355,7 @@ function start() {
     }));
     return path;
   }
-  $('attach').onclick = () => $('picker').click();
-  $('picker').onchange = () => { addFiles($('picker').files); $('picker').value = ''; };
+  for (const id of ['photos', 'picker']) $(id).onchange = () => { addFiles($(id).files); $(id).value = ''; };
   $('message').onpaste = (event) => {
     // Office programs add a picture of the copied text.
     if (event.clipboardData.getData('text/plain')) return;
@@ -1245,14 +1366,14 @@ function start() {
   };
   // The apps add a clipboard to the top page only, where the system has none or refuses to read it.
   const { clipboard } = (window.TailRemoteApp || !navigator.clipboard ? window.parent : window).navigator;
-  $('paste').onclick = async () => {
+  async function paste() {
     // The phone only allows this read as the first thing in the tap.
     const payload = await readClipboardPayload(clipboard);
     voice.stop();
     if (payload?.files) addFiles(payload.files);
     else if (payload?.text) $('message').setRangeText(payload.text, $('message').selectionStart, $('message').selectionEnd, 'end');
     $('sendState').textContent = payload?.files || payload?.text ? '' : 'The clipboard is empty or cannot be read.';
-  };
+  }
 
   // Inside a remote session the back arrow hides the layer: the session and this page both stay as they are.
   // The phone app's choice. Inside the viewer's layer only the viewer has it.
@@ -1272,22 +1393,23 @@ function start() {
     });
   }
 
-  $('terminal').onclick = async () => {
-    if (attached) { showChat(); return; }
+  $('askHint').onclick = () => attach(current);
+  $('resumeButton').onclick = async () => {
     const found = session();
     const key = keyOf(found);
-    const resume = async () => {
+    const button = $('resumeButton');
+    button.disabled = true;
+    try {
       // The folder of a saved conversation belongs to every profile; the first one can resume it.
       const profile = catalog.get(found.host || '')?.profiles[0]?.dir;
       await request('/api/agents/sessions', { profile, id: found.id, cwd: found.cwd }, found.host);
       const latest = lookup(key);
       if (latest) latest.terminal = true;
       if (current === key) attach(key);
-    };
-    if (found.terminal || elsewhere(found)) { attach(key); return; }
-    $('terminal').disabled = true;
-    await resume().catch((error) => ask({ title: 'Could not resume', text: error.message, action: 'OK', run: () => {} }));
-    $('terminal').disabled = false;
+    } catch (error) {
+      ask({ title: 'Could not resume', text: error.message, action: 'OK', run: () => {} });
+    }
+    button.disabled = false;
   };
   function chooseAgent() {
     const [agent, host] = $('agent').value.split('@');
@@ -1314,12 +1436,18 @@ function start() {
     started = { id: key.split('@')[0], host, title: 'New conversation', cwd, terminal: true, agent, status: 'idle' };
     location.hash = key;
   };
-  $('hosts').onclick = () => {
+  $('filter').onclick = () => sheet('Show', [
+    ...[['', 'All'], ['live', 'Running'], ['closed', 'Closed']].map(([value, label]) => ({
+      label, icon: filter === value ? 'check' : 'blank', run: () => { filter = value; drawList(); $('filter').classList.toggle('on', Boolean(filter)); },
+    })),
+    { label: 'Other computers', icon: 'screen', gap: true, run: openComputers },
+  ], { at: 'filter' });
+  function openComputers() {
     $('addresses').value = others().join('\n');
     $('computersHelp').textContent = `On each of them, turn on AI agents and add ${location.origin} under "AI agents on other computers".`;
     $('computers').returnValue = '';
     $('computers').showModal();
-  };
+  }
   $('computers').onclose = () => {
     if ($('computers').returnValue !== 'save') return;
     localStorage.setItem('tr.agentHosts', parseHosts($('addresses').value, location.origin).join('\n'));
@@ -1397,11 +1525,11 @@ function start() {
   };
   $('older').onclick = () => loadMessages(false);
   $('search').oninput = drawList;
-  $('status').onchange = drawList;
   window.addEventListener('hashchange', open);
   // A phone keyboard covers the page instead of resizing it, which would hide the keys below the terminal.
   window.visualViewport?.addEventListener('resize', () => {
     document.body.style.height = `${window.visualViewport.height}px`;
+    document.body.classList.toggle('keyboard', window.innerHeight - window.visualViewport.height > 120);
     window.scrollTo(0, 0);
   });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll(); });

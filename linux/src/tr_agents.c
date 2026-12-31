@@ -37,6 +37,7 @@ typedef struct {
     const char *status;
     char name[256];
     bool shell; /* idle, with a command in the background */
+    int64_t since; /* when the status changed, in ms */
 } live_t;
 
 typedef struct {
@@ -209,6 +210,7 @@ static int find_live(const char *home, live_t *out) {
                 /* "waiting" = it asks something, "idle" = its turn is over, "shell" = over, with a command in the background. An unknown state counts as asking, so nothing is typed. */
                 const char *status = tr_jv_str(tr_jv_get(v, "status"), "");
                 out[count].shell = !strcmp(status, "shell");
+                out[count].since = tr_jv_i64(tr_jv_get(v, "statusUpdatedAt"), 0);
                 out[count++].status = !strcmp(status, "busy") ? "busy" : !strcmp(status, "idle") || !strcmp(status, "shell") ? "idle" : "waiting";
             }
             tr_json_free(v);
@@ -219,35 +221,34 @@ static int find_live(const char *home, live_t *out) {
     return count;
 }
 
-pid_t tr_agents_live(const char *home, const char *id, const char **status) {
-    live_t *live = malloc(sizeof(*live) * MAX_LIVE);
-    pid_t pid = 0;
-    if (status) *status = "closed";
-    for (int i = 0, n = live ? find_live(home, live) : 0; i < n; ++i) {
-        if (strcmp(live[i].id, id)) continue;
-        pid = live[i].pid;
-        if (status) *status = live[i].status;
-    }
-    free(live);
-    return pid;
-}
-
-bool tr_agents_has_shell(const char *home, const char *id) {
+static bool find_one(const char *home, const char *id, live_t *out) {
     live_t *live = malloc(sizeof(*live) * MAX_LIVE);
     bool found = false;
-    for (int i = 0, n = live ? find_live(home, live) : 0; i < n; ++i) found = found || (live[i].shell && !strcmp(live[i].id, id));
+    for (int i = 0, n = live ? find_live(home, live) : 0; i < n; ++i) {
+        if (strcmp(live[i].id, id)) continue;
+        *out = live[i];
+        found = true;
+    }
     free(live);
     return found;
 }
 
+pid_t tr_agents_live(const char *home, const char *id, const char **status) {
+    live_t one;
+    bool found = find_one(home, id, &one);
+    if (status) *status = found ? one.status : "closed";
+    return found ? one.pid : 0;
+}
+
+bool tr_agents_has_shell(const char *home, const char *id) {
+    live_t one;
+    return find_one(home, id, &one) && one.shell;
+}
+
 bool tr_agents_live_name(const char *home, const char *id, char *out, size_t cap) {
-    live_t *live = malloc(sizeof(*live) * MAX_LIVE);
-    bool found = false;
-    for (int i = 0, n = live ? find_live(home, live) : 0; i < n && !found; ++i) {
-        found = !strcmp(live[i].id, id);
-        if (found) snprintf(out, cap, "%s", live[i].name);
-    }
-    free(live);
+    live_t one;
+    bool found = find_one(home, id, &one);
+    if (found) snprintf(out, cap, "%s", one.name);
     return found;
 }
 
@@ -736,9 +737,31 @@ int tr_agents_write_tools(tr_jb_t *jb, const char *home, const char *id, const c
     return 200;
 }
 
+/* Whether this text was typed into the conversation in the records from p to end. */
+static bool arrived(const char *p, const char *end, const char *text) {
+    size_t len = strlen(text);
+    bool found = false;
+    for (const char *eol; p < end && !found; p = eol + 1) {
+        eol = memchr(p, '\n', (size_t)(end - p));
+        if (!eol) eol = end;
+        size_t size = (size_t)(eol - p);
+        if ((!memmem(p, size, "\"type\":\"user\"", 13) && !memmem(p, size, "\"queued_command\"", 16)) || memmem(p, size, "\"tool_use_id\"", 13)) continue;
+        tr_jv_t *v = tr_json_parse(p, size);
+        const tr_jv_t *content = is_message(v, false) ? content_of(v) : NULL;
+        for (size_t i = 0; content && !found && i < (tr_jv_is_arr(content) ? tr_jv_len(content) : 1); ++i) {
+            const char *said = tr_jv_is_arr(content) ? tr_jv_str(tr_jv_get(tr_jv_at(content, i), "text"), "") : tr_jv_str(content, "");
+            /* A long one is kept cut. */
+            found = !strncmp(said, text, len) && (!said[len] || len > MAX_WAITING - 5);
+        }
+        tr_json_free(v);
+    }
+    return found;
+}
+
 /* The messages that wait for the agent: Claude Code notes each one it takes in and each one it hands over. */
 static void write_queue(tr_jb_t *jb, const char *buf, size_t len) {
     char *waiting[MAX_QUEUE];
+    const char *after[MAX_QUEUE];
     size_t n = 0;
     for (const char *p = buf, *end = buf + len, *eol; (p = memmem(p, (size_t)(end - p), "{\"type\":\"queue-operation\"", 25)); p = eol) {
         eol = memchr(p, '\n', (size_t)(end - p));
@@ -751,21 +774,27 @@ static void write_queue(tr_jb_t *jb, const char *buf, size_t len) {
             char *copy = n < MAX_QUEUE ? malloc(MAX_WAITING) : NULL;
             if (copy) {
                 copy_text(copy, MAX_WAITING, text);
+                after[n] = eol;
                 waiting[n++] = copy;
             }
+        } else if (!strcmp(what, "popAll")) {
+            while (n) free(waiting[--n]);
         } else if (n) {
             while (text[0] && i < n && (!waiting[i][0] || strncmp(waiting[i], text, strlen(waiting[i])))) ++i;
+            /* Some are noted without their text, and named only when they leave. */
+            if (i == n) for (i = 0; i < n && waiting[i][0]; ++i) {}
             if (i < n) {
                 free(waiting[i]);
                 memmove(waiting + i, waiting + i + 1, (--n - i) * sizeof(*waiting));
+                memmove(after + i, after + i + 1, (n - i) * sizeof(*after));
             }
         }
         tr_json_free(v);
     }
     tr_jb_kv_arr_begin(jb, "queue");
     for (size_t i = 0; i < n; ++i) {
-        /* Its own notices wait there too. */
-        if (waiting[i][0] && strncmp(waiting[i], "<task-notification>", 19)) tr_jb_str(jb, waiting[i]);
+        /* Its own notices wait there too. One without a text leaves in an order that is not noted, so the conversation has the last word. */
+        if (waiting[i][0] && strncmp(waiting[i], "<task-notification>", 19) && !arrived(after[i], buf + len, waiting[i])) tr_jb_str(jb, waiting[i]);
         free(waiting[i]);
     }
     tr_jb_arr_end(jb);
@@ -802,11 +831,14 @@ int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, cons
     int fd = open_messages(home, id, agent, &st);
     if (fd < 0) return 404;
     uint64_t size = (uint64_t)st.st_size;
-    const char *status;
-    tr_agents_live(home, id, &status);
+    live_t now;
+    const char *status = find_one(home, id, &now) ? now.status : "closed";
     tr_jb_obj_begin(jb);
     tr_jb_kv_uint(jb, "size", size);
     tr_jb_kv_str(jb, "status", status);
+    /* A rewind in the terminal is not saved before the next message. All it leaves is an agent that did something and wrote nothing. */
+    if (!agent[0] && !strcmp(status, "idle") && now.since > (int64_t)st.st_mtim.tv_sec * 1000 + st.st_mtim.tv_nsec / 1000000 + 1000)
+        tr_jb_kv_uint(jb, "rested", (uint64_t)now.since);
     if (seen && seen == size) {
         close(fd);
         tr_jb_obj_end(jb);
@@ -855,7 +887,8 @@ int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, cons
         write_model(jb, answer, catalog);
         tr_json_free(answer);
         tr_json_free(catalog);
-        if (!agent[0] && strcmp(status, "closed")) write_queue(jb, buf, len);
+        /* An agent at rest has read everything. */
+        if (!agent[0] && strcmp(status, "closed") && strcmp(status, "idle")) write_queue(jb, buf, len);
     }
     tr_jb_kv_str(jb, "chain", want);
     tr_jb_kv_uint(jb, "before", base + end);
