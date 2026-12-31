@@ -72,6 +72,25 @@ static void test_soft_floor(void)
     CHECK(tailrtc_bwe_apply_floor(&bwe, 3000000u, 10000000) == 3000000u);
 }
 
+static void test_limit_lifted(void)
+{
+    tailrtc_bwe_t bwe;
+    tailrtc_bwe_init(&bwe, 300000u, 50000000u);
+    bwe.delay_target_bps = bwe.target_bps = 18000000u;
+    tailrtc_bwe_set_limits(&bwe, 300000u, 1000000u);
+    CHECK(bwe.target_bps == 1000000u);
+    tailrtc_bwe_set_limits(&bwe, 300000u, 3000000u);
+    CHECK(bwe.target_bps == 3000000u);
+    tailrtc_bwe_set_limits(&bwe, 300000u, 50000000u);
+    CHECK(bwe.target_bps == 18000000u);
+
+    /* A network that got worse meanwhile keeps its lower rate. */
+    tailrtc_bwe_set_limits(&bwe, 300000u, 1000000u);
+    bwe.delay_target_bps = bwe.target_bps = 500000u;
+    tailrtc_bwe_set_limits(&bwe, 300000u, 50000000u);
+    CHECK(bwe.target_bps == 500000u);
+}
+
 static void test_twcc_malformed_and_truncated(void)
 {
     tailrtc_bwe_t bwe;
@@ -1236,6 +1255,7 @@ static void test_wan_app_limited_burst_and_lan_ramp(void)
 int main(void)
 {
     test_soft_floor();
+    test_limit_lifted();
     test_twcc_malformed_and_truncated();
     test_trendline_overuse_and_recovery();
     test_twcc_status_vector_and_loss();

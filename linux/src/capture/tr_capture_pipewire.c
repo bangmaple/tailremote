@@ -67,7 +67,7 @@ static int pw_push_format_params_locked(tr_capture_pw_t *pw,
     struct spa_pod_builder b = SPA_POD_BUILDER_INIT(pod_buf, sizeof(pod_buf));
     const struct spa_pod *params[10];
     uint32_t n_params = tr_pw_build_hdr_params(
-        &b, params, (uint32_t)atomic_load(&pw->target_fps), offer_dmabuf, fixated_mod,
+        &b, params, (uint32_t)(atomic_load(&pw->target_fps) + pw->fps_nudge), offer_dmabuf, fixated_mod,
         mod, fix_fmt, fix_size, fix_fps, req_w, req_h, atomic_load(&pw->hdr_requested));
     if (include_buf_meta && pw->has_format) {
         n_params += tr_pw_build_buffer_meta_params(&b, &params[n_params],
@@ -103,14 +103,23 @@ void tr_pw_renegotiate_format(tr_capture_pw_t *pw) {
         SPA_VIDEO_FORMAT_UNKNOWN, NULL, NULL, req_w, req_h, true);
 }
 
+/* 200 ms after the last new picture it is emitted again, TR_STILL_REPEATS times at the frame pace,
+ * so the encoder sharpens what stays on screen. */
+static void still_arm(tr_capture_pw_t *pw, long long ns) {
+    struct timespec value = { .tv_sec = (time_t)(ns / 1000000000LL), .tv_nsec = (long)(ns % 1000000000LL) };
+    if (pw->still_timer) {
+        pw_loop_update_timer(pw_thread_loop_get_loop(pw->loop), pw->still_timer, &value, NULL, false);
+    }
+}
+
 static void on_stream_state_changed(void *userdata,
                                     enum pw_stream_state old_state,
                                     enum pw_stream_state state,
                                     const char *error) {
-    (void)userdata;
     (void)old_state;
-    (void)state;
     (void)error;
+    tr_capture_pw_t *pw = userdata;
+    if (state == PW_STREAM_STATE_STREAMING && !pw->last_buffer) still_arm(pw, TR_FIRST_PICTURE_MS * 1000000LL);
 }
 
 static void on_stream_param_changed(void *userdata, uint32_t id, const struct spa_pod *param) {
@@ -316,19 +325,18 @@ static void emit_buffer(tr_capture_pw_t *pw, struct pw_buffer *b, bool captured)
 
 }
 
-/* 200 ms after the last new picture it is emitted again, TR_STILL_REPEATS times at the frame pace,
- * so the encoder sharpens what stays on screen. */
-static void still_arm(tr_capture_pw_t *pw, long long ns) {
-    struct timespec value = { .tv_sec = (time_t)(ns / 1000000000LL), .tv_nsec = (long)(ns % 1000000000LL) };
-    if (pw->still_timer) {
-        pw_loop_update_timer(pw_thread_loop_get_loop(pw->loop), pw->still_timer, &value, NULL, false);
-    }
-}
-
 static void on_pw_still_timer(void *userdata, uint64_t expirations) {
     (void)expirations;
     tr_capture_pw_t *pw = userdata;
-    if (atomic_load(&pw->stopping) || !pw->last_buffer || pw->still_left <= 0) return;
+    if (atomic_load(&pw->stopping)) return;
+    if (!pw->last_buffer) {
+        /* GNOME gives a second stream of a still screen only empty buffers. A changed format makes it draw. */
+        if (pw->fps_nudge) return;
+        pw->fps_nudge = 1;
+        tr_pw_renegotiate_format(pw);
+        return;
+    }
+    if (pw->still_left <= 0) return;
     emit_buffer(pw, pw->last_buffer, false);
     if (--pw->still_left > 0) still_arm(pw, 1000000000LL / atomic_load(&pw->target_fps));
 }
@@ -338,6 +346,8 @@ static void on_pw_settle_event(void *userdata, uint64_t count) {
     tr_capture_pw_t *pw = userdata;
     if (!atomic_load(&pw->stopping) && pw->last_buffer) {
         emit_buffer(pw, pw->last_buffer, false);
+        pw->still_left = TR_STILL_REPEATS;
+        still_arm(pw, TR_STILL_AFTER_MS * 1000000LL);
     }
 }
 

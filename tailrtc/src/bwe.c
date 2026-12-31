@@ -60,9 +60,20 @@ uint32_t tailrtc_bwe_apply_floor(tailrtc_bwe_t *bwe, uint32_t target_bps, int64_
 void tailrtc_bwe_set_limits(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps)
 {
     if (!bwe) return;
+    uint32_t old_max = bwe->max_bps;
     if (min_bps > 0) bwe->min_bps = min_bps;
     if (max_bps > 0) bwe->max_bps = max_bps;
     if (bwe->max_bps < bwe->min_bps) bwe->max_bps = bwe->min_bps;
+    if (bwe->delay_target_bps > bwe->max_bps && bwe->delay_target_bps > bwe->cut_from_bps) {
+        bwe->cut_from_bps = bwe->delay_target_bps;
+    } else if (bwe->max_bps > old_max && bwe->cut_from_bps > 0) {
+        /* The limit held the rate down, not the network. A still screen sends too little to climb back. */
+        if (bwe->target_bps >= old_max - old_max / 10u) {
+            if (bwe->delay_target_bps < bwe->cut_from_bps) bwe->delay_target_bps = bwe->cut_from_bps;
+            bwe->loss_target_bps = bwe->max_bps;
+        }
+        if (bwe->max_bps >= bwe->cut_from_bps) bwe->cut_from_bps = 0;
+    }
     bwe->delay_target_bps = clamp_u32((double)bwe->delay_target_bps, bwe->min_bps, bwe->max_bps);
     bwe->loss_target_bps = clamp_u32((double)bwe->loss_target_bps, bwe->min_bps, bwe->max_bps);
     uint32_t combined = bwe->delay_target_bps < bwe->loss_target_bps

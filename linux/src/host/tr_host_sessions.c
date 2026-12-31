@@ -338,7 +338,7 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
             return;
         }
         tr_capture_t *cap = NULL;
-        bool show_cursor = false;
+        bool show_cursor = false, raised = false;
         if (has_fps || has_bitrate || has_cursor || update_size) {
             pthread_mutex_lock(&s->media_mu);
             if (update_size) {
@@ -348,6 +348,7 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
             }
             if (has_fps) s->fps = new_fps;
             if (has_bitrate) {
+                raised = new_cap > s->max_bitrate_bps;
                 s->max_bitrate_bps = new_cap;
                 if (s->target_bitrate_bps > new_cap) {
                     s->target_bitrate_bps = new_cap;
@@ -369,6 +370,8 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
         if (has_bitrate && s->rtc) {
             tailrtc_set_bitrate_limits(s->rtc, s->min_bitrate_bps < new_cap ? s->min_bitrate_bps : new_cap, new_cap);
         }
+        // A still screen sends nothing by itself and would keep the blocks of the lower rate.
+        if (raised && cap) tr_capture_request_settle(cap);
         pthread_mutex_unlock(&host->mu);
         tr_json_free(body);
         const char *json = update_size ? "{\"maxSizeApplied\":true}" : "{}";

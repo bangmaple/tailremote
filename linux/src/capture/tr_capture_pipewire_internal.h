@@ -40,6 +40,7 @@ struct tr_capture_pw {
     struct spa_source *settle_event;
     struct spa_source *still_timer;
     int still_left;
+    int fps_nudge; /* 1 after a new format was asked for, see on_pw_still_timer */
     struct pw_buffer *last_buffer;
     uint64_t last_video_pts_us;
 

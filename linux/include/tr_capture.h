@@ -25,6 +25,7 @@ typedef struct {
 #define TR_FRAME_MAX_PLANES 4
 
 /* A picture unchanged this long is emitted again, this many times at the frame pace. */
+#define TR_FIRST_PICTURE_MS 150 /* a working stream has given its first picture by then */
 #define TR_STILL_AFTER_MS 200
 #define TR_STILL_REPEATS 4
 

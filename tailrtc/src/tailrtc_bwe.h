@@ -171,6 +171,9 @@ typedef struct tailrtc_bwe_s {
     uint32_t floor_max_bps;
     uint32_t floor_bps;
     int64_t floor_change_us;
+
+    /* What a lower limit cut off the estimate: see tailrtc_bwe_set_limits. */
+    uint32_t cut_from_bps;
 } tailrtc_bwe_t;
 
 void tailrtc_bwe_init(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps);
