@@ -20,6 +20,14 @@ final class Address {
         return origin != null && origin.equals(origin(b));
     }
 
+    /** What comes after the origin, such as the link that signs in, or "" when there is nothing. */
+    static String rest(String address) {
+        URI uri = URI.create(address);
+        String path = uri.getRawPath() == null ? "" : uri.getRawPath(), query = uri.getRawQuery();
+        if (query == null) return path.equals("/") ? "" : path;
+        return (path.isEmpty() ? "/" : path) + "?" + query;
+    }
+
     static String origin(String address) {
         if (address == null) return null;
         try {

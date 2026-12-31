@@ -9,39 +9,23 @@ import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import java.util.List;
-import java.util.function.Consumer;
-import org.json.JSONObject;
 
-/** Listens for the page, because a WebView cannot. Main thread only. */
+/** Turns speech into text. Main thread only. */
 final class Speech implements RecognitionListener {
     static final int ASK_SPEECH = 4;
 
-    /** The parts of the Web Speech API that web/agents/voice.js uses. */
-    static final String SHIM = "if(!window.tailremoteHeard){(()=>{let last=0,open=null;"
-            + "window.SpeechRecognition=class{"
-            + "start(){this.id=++last;open=this;TailRemoteApp.listen(this.id,this.lang||'');}"
-            + "abort(){if(open!==this)return;open=null;TailRemoteApp.mute();setTimeout(()=>this.onend?.());}"
-            + "stop(){this.abort();}};"
-            + "window.tailremoteHeard=(id,text,final,error)=>{const r=open;if(r?.id!==id)return;if(final||error)open=null;"
-            + "if(error)r.onerror?.({error});"
-            + "else r.onresult?.({resultIndex:0,results:[Object.assign([{transcript:text}],{isFinal:final})]});"
-            + "if(final||error)r.onend?.();};"
-            + "})();}";
+    /** The words so far; `end` once they are final. `error` is the name a browser uses, or empty. */
+    interface Listener { void heard(String text, boolean end, String error); }
 
     private final Activity activity;
-    private final Consumer<String> page;
     private SpeechRecognizer recognizer;
-    private int listening;
+    private Listener listener;
     private String language = "";
 
-    /** `page` runs JavaScript in the page on screen. */
-    Speech(Activity activity, Consumer<String> page) {
-        this.activity = activity;
-        this.page = page;
-    }
+    Speech(Activity activity) { this.activity = activity; }
 
-    void listen(int id, String lang) {
-        listening = id;
+    void listen(String lang, Listener listener) {
+        this.listener = listener;
         language = lang;
         if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             activity.requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, ASK_SPEECH);
@@ -63,13 +47,13 @@ final class Speech implements RecognitionListener {
 
     /** The person answered the microphone question. */
     void permitted(boolean yes) {
-        if (listening == 0) return;
-        if (yes) listen(listening, language);
+        if (listener == null) return;
+        if (yes) listen(language, listener);
         else heard("", false, "not-allowed");
     }
 
     void mute() {
-        listening = 0;
+        listener = null;
         if (recognizer != null) recognizer.cancel();
     }
 
@@ -80,14 +64,10 @@ final class Speech implements RecognitionListener {
     }
 
     private void heard(String text, boolean end, String error) {
-        int id = listening;
-        if (id == 0) return;
-        if (end || !error.isEmpty()) listening = 0;
-        page.accept(script(id, text, end, error));
-    }
-
-    static String script(int id, String text, boolean end, String error) {
-        return "window.tailremoteHeard?.(" + id + "," + JSONObject.quote(text) + "," + end + "," + JSONObject.quote(error) + ")";
+        Listener now = listener;
+        if (now == null) return;
+        if (end || !error.isEmpty()) listener = null;
+        now.heard(text, end, error);
     }
 
     /** The names a browser uses. */

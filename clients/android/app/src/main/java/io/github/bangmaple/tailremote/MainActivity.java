@@ -4,15 +4,12 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
-import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -20,12 +17,10 @@ import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
-import android.util.Base64;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -37,18 +32,6 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
-import android.webkit.CookieManager;
-import android.webkit.JavascriptInterface;
-import android.webkit.PermissionRequest;
-import android.webkit.URLUtil;
-import android.webkit.ValueCallback;
-import android.webkit.WebChromeClient;
-import android.webkit.WebResourceError;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
@@ -63,10 +46,7 @@ import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
@@ -77,45 +57,30 @@ import java.util.function.Consumer;
 
 public final class MainActivity extends Activity implements AiWatch.Screen {
     private static final int PICK_FILES = 1;
-    private static final int ASK_MEDIA = 2;
+    private static final int TAKE_PHOTO = 5;
     // The same neutrals as the page the viewer shows.
-    private int PAGE = 0xFF09090B;
-    private int CARD = 0xFF141417;
-    private int LINE = 0xFF27272A;
-    private int INK = 0xFFF4F4F5;
-    private int FAINT = 0xFFA1A1AA;
+    private int PAGE, CARD, LINE, INK, FAINT;
+    private Pieces pieces;
 
     /** The largest picture that is read from the clipboard. */
-    private static final int MAX_PICTURE = 20 << 20;
-
-    // WebView refuses clipboard reads, and plain http pages have no navigator.clipboard at all.
-    private static final String SHIM =
-            "Object.defineProperty(navigator,'clipboard',{configurable:true,value:{"
-                    + "read:async()=>{const p=TailRemoteApp.readPicture();const n=p.indexOf(',');"
-                    + "const type=p?p.slice(0,n):'text/plain';"
-                    + "const data=p?Uint8Array.from(atob(p.slice(n+1)),(c)=>c.charCodeAt(0)):TailRemoteApp.readText();"
-                    + "return data.length?[{types:[type],getType:async()=>new Blob([data],{type})}]:[];},"
-                    + "readText:async()=>TailRemoteApp.readText(),"
-                    + "writeText:async(t)=>TailRemoteApp.writeText(String(t))}});" + Speech.SHIM;
 
     private FrameLayout root;
-    /** The page on screen. The bridge reads it on its own thread. */
-    private volatile WebView web;
+    /** What is open besides a computer's screen: its agents or its settings. */
+    private AgentsScreen agents;
+    private HostSettings hostSettings;
+    /** Where the agents were opened from, when that was a computer's screen. */
+    private Computers.Computer cameFrom;
+    private Uri photo;
     /** Computers that stay connected behind the list: origin to its page. */
-    private final java.util.Map<String, WebView> minimized = new java.util.LinkedHashMap<>();
-    private View fullscreen;
-    private WebChromeClient.CustomViewCallback fullscreenDone;
-    private ValueCallback<Uri[]> filesDone;
-    private PermissionRequest mediaRequest;
-    private volatile String address;
+    private static final int SEND_FILES = 42;
+    private final java.util.Map<String, RemoteScreen> minimized = new java.util.LinkedHashMap<>();
+    /** The computer on screen. */
+    private RemoteScreen remote;
     private boolean favoritesOnly;
-    private String defaults = "";
     /** The computer whose settings screen is open, so that Back returns to the list. */
     private boolean inDevice;
     private AiWatch ai;
-    private final Speech speech = new Speech(this, script -> {
-        if (web != null) web.evaluateJavascript(script, null);
-    });
+    private final Speech speech = new Speech(this);
     /** The Devices list while it is on screen, for the AI questions. */
     private Grid devices;
     /** When a question last appeared, moved or went away. */
@@ -125,14 +90,15 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     private String asked;
     private AlertDialog asking;
     private float scale;
-    private float mouseX;
-    private float mouseY;
     /** A real Back button on the mouse reached the page, so its Back key is not a right click. */
     private boolean mouseBackButton;
 
     @Override
     protected void attachBaseContext(android.content.Context base) {
-        super.attachBaseContext(localized(base));
+        android.content.Context local = localized(base);
+        // Android writes "5 minutes ago" in the language of the process.
+        java.util.Locale.setDefault(local.getResources().getConfiguration().getLocales().get(0));
+        super.attachBaseContext(local);
     }
 
     static android.content.Context localized(android.content.Context base) {
@@ -151,14 +117,15 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         super.onCreate(state);
         if (getPreferences(MODE_PRIVATE).getString("theme", "").equals("light")) {
             setTheme(android.R.style.Theme_Material_Light_NoActionBar);
-            PAGE = 0xFFFAFAFA;
-            CARD = 0xFFFFFFFF;
-            LINE = 0xFFE4E4E7;
-            INK = 0xFF18181B;
-            FAINT = 0xFF52525B;
             getWindow().getDecorView().setSystemUiVisibility(
                     View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         }
+        pieces = new Pieces(this, isLight());
+        PAGE = pieces.page;
+        CARD = pieces.surface;
+        LINE = pieces.raised;
+        INK = pieces.ink;
+        FAINT = pieces.faint;
         root = new FrameLayout(this);
         root.setBackgroundColor(PAGE);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -166,8 +133,10 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
                 android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
                         | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
                 view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                if (remote != null) remote.keyboardShown(insets.isVisible(WindowInsets.Type.ime()));
                 return WindowInsets.CONSUMED;
             }
+            if (remote != null) remote.keyboardShown(insets.getSystemWindowInsetBottom() > dp(150));
             return view.onApplyWindowInsets(insets);
         });
         setContentView(root);
@@ -193,8 +162,19 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (remote != null) remote.minimize(false);
+        if (agents != null) agents.show(true);
+        if (hostSettings != null) hostSettings.show(true);
+    }
+
+    @Override
     protected void onStop() {
+        if (agents != null) agents.show(false);
+        if (hostSettings != null) hostSettings.show(false);
         speech.mute();
+        if (remote != null) remote.minimize(true);
         super.onStop();
     }
 
@@ -239,9 +219,10 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     @Override
     public void onConfigurationChanged(android.content.res.Configuration config) {
         super.onConfigurationChanged(config);
+        systemBars();
         if (scale == textScale()) return;
         scale = textScale();
-        if (web != null) return;
+        if (remote != null || agents != null || hostSettings != null) return;
         if (devices != null) showAddress();
         else showSettings();
     }
@@ -254,11 +235,15 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     }
 
     private void goBack() {
-        if (fullscreen != null) leaveFullscreen();
-        else if (web == null && inDevice) showSettings();
-        else if (web == null) finish();
-        else if (isHostPage(address)) showAddress();
-        else askToLeave();
+        if (remote != null) {
+            if (!remote.back()) askToLeave();
+        } else if (agents != null) {
+            if (!agents.back()) leaveAgents();
+        } else if (hostSettings != null) {
+            if (!hostSettings.back()) showDevice(hostSettings.address);
+        } else if (inDevice) showSettings();
+        else if (devices == null) showAddress();
+        else finish();
     }
 
     private void askToLeave() {
@@ -272,22 +257,15 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
 
     /** Keeps the page and its connection, but out of sight. */
     private void minimize() {
-        if (web == null) return;
-        leaveFullscreen();
-        speech.mute();
-        root.removeView(web);
-        tellMinimized(web, true);
-        minimized.put(Address.origin(address), web);
-        web = null;
+        if (remote == null) return;
+        remote.minimize(true);
+        minimized.put(Address.origin(remote.address), remote);
+        remote = null;
         showAddress();
     }
 
-    private static void tellMinimized(WebView page, boolean on) {
-        page.evaluateJavascript("window.dispatchEvent(new CustomEvent('tailremote-minimized', { detail: " + on + " }))", null);
-    }
-
     private void showAddress() {
-        closeWeb();
+        closeScreen();
         favoritesOnly = false;
         LinearLayout home = column(960);
         home.setOrientation(LinearLayout.VERTICAL);
@@ -300,13 +278,14 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         title.setTextSize(24);
         ImageButton menu = new ImageButton(this);
         menu.setImageResource(R.drawable.ic_menu);
+        menu.setColorFilter(INK);
         menu.setBackground(pressable(rounded(Color.TRANSPARENT)));
         menu.setContentDescription(getString(R.string.menu));
         menu.setOnClickListener(v -> {
             PopupMenu popup = new PopupMenu(this, menu);
             for (Computers.Computer computer : loadComputers()) {
                 popup.getMenu().add(getString(R.string.agents_on, computer.name)).setOnMenuItemClickListener(item -> {
-                    openPage(computer, "/agents/");
+                    openAgents(computer, false);
                     return true;
                 });
             }
@@ -342,7 +321,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(12), dp(4), dp(4), dp(4));
-        row.setBackground(outlined());
+        row.setBackground(rounded(CARD));
         row.addView(field, new LinearLayout.LayoutParams(0, -2, 1));
         row.addView(connect, new LinearLayout.LayoutParams(dp(48), dp(48)));
         home.addView(row, new LinearLayout.LayoutParams(-1, -2));
@@ -405,7 +384,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     }
 
     private LinearLayout screen(String title) {
-        closeWeb();
+        closeScreen();
         TextView heading = new TextView(this);
         heading.setText(title);
         heading.setTextColor(INK);
@@ -426,44 +405,34 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         return list;
     }
 
-    private void line(LinearLayout list, String text, View.OnClickListener tapped) {
-        TextView row = new TextView(this);
-        row.setText(text);
-        row.setTextSize(16);
-        row.setTextColor(tapped == null ? FAINT : INK);
-        row.setPadding(dp(16), dp(14), dp(16), dp(14));
-        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
-        layout.topMargin = dp(8);
-        if (tapped != null) {
-            row.setBackground(pressable(outlined()));
-            row.setOnClickListener(tapped);
-        }
-        list.addView(row, layout);
+    /** A heading, and the rows below it. */
+    private LinearLayout group(LinearLayout list, String heading) {
+        if (heading != null) pieces.note(list, heading, FAINT);
+        return pieces.group(list);
     }
 
     private void showSettings() {
         inDevice = false;
         LinearLayout list = screen(getString(R.string.settings));
+        LinearLayout computers = group(list, null);
         for (Computers.Computer computer : loadComputers()) {
-            line(list, computer.name + "\n" + computer.place(), v -> showDevice(computer.address));
+            pieces.row(computers, R.drawable.ic_monitor, computer.name, computer.place(), null, () -> showDevice(computer.address));
         }
-        if (list.getChildCount() == 0) line(list, getString(R.string.no_computers), null);
-        line(list, getString(R.string.all_computers), null);
+        if (computers.getChildCount() == 0) pieces.row(computers, 0, getString(R.string.no_computers), null, null, null);
         Computers.Computer all = new Computers.Computer("http://all");
         all.prefs = global();
-        choices(list, all, () -> {
+        choices(group(list, getString(R.string.all_computers)), all, () -> {
             getPreferences(MODE_PRIVATE).edit().putString("global", all.prefs).apply();
             showSettings();
         });
-        line(list, getString(R.string.app_section), null);
-        appChoice(list, R.string.language, "lang", new String[] {getString(R.string.automatic), "English", "Tiếng Việt"}, "", "en", "vi");
-        appChoice(list, R.string.theme, "theme", new String[] {getString(R.string.dark), getString(R.string.light)}, "", "light");
-        appChoice(list, R.string.ask_channel, "alerts", new String[] {getString(R.string.on), getString(R.string.off)}, "", "off");
-        line(list, getString(R.string.ask_about), null);
-        line(list, getString(R.string.about), null);
+        LinearLayout app = group(list, getString(R.string.app_section));
+        appChoice(app, R.string.language, "lang", new String[] {getString(R.string.automatic), "English", "Tiếng Việt"}, "", "en", "vi");
+        appChoice(app, R.string.theme, "theme", new String[] {getString(R.string.dark), getString(R.string.light)}, "", "light");
+        appChoice(app, R.string.ask_channel, "alerts", new String[] {getString(R.string.on), getString(R.string.off)}, "", "off");
+        pieces.note(list, getString(R.string.ask_about), FAINT);
         try {
             android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
-            line(list, "TailRemote " + info.versionName + " (" + info.versionCode + ")\n" + getPackageName(), null);
+            pieces.row(group(list, getString(R.string.about)), 0, "TailRemote " + info.versionName + " (" + info.versionCode + ")", getPackageName(), null, null);
         } catch (android.content.pm.PackageManager.NameNotFoundException e) {
             throw new IllegalStateException(e);
         }
@@ -474,25 +443,19 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
             if (!computer.address.equals(target)) continue;
             LinearLayout list = screen(computer.name);
             inDevice = true;
-            line(list, getString(R.string.on_phone), null);
-            choices(list, computer, () -> {
+            choices(group(list, getString(R.string.on_phone)), computer, () -> {
                 change(computer, found -> found.prefs = computer.prefs);
                 showDevice(computer.address);
             });
-            line(list, getString(R.string.on_computer, computer.name), null);
-            line(list, getString(R.string.host_settings), v -> openPage(computer, "/settings/"));
-            line(list, getString(R.string.agents), v -> openPage(computer, "/agents/"));
+            LinearLayout there = group(list, getString(R.string.on_computer, computer.name));
+            pieces.leads(there, R.drawable.ic_settings, getString(R.string.host_settings), null, () -> openHostSettings(computer));
+            pieces.leads(there, R.drawable.ic_bot, getString(R.string.agents), null, () -> openAgents(computer, false));
         }
-    }
-
-    private void openPage(Computers.Computer computer, String path) {
-        defaults = defaultsFor(computer);
-        openWeb(computer.page(path));
     }
 
     private void appChoice(LinearLayout list, int title, String key, String[] names, String... values) {
         int chosen = Math.max(0, java.util.Arrays.asList(values).indexOf(getPreferences(MODE_PRIVATE).getString(key, "")));
-        line(list, getString(title) + ": " + names[chosen], v -> new AlertDialog.Builder(this)
+        pieces.row(list, 0, getString(title), null, names[chosen], () -> new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setSingleChoiceItems(names, chosen, (dialog, which) -> {
                     getPreferences(MODE_PRIVATE).edit().putString(key, values[which]).commit();
@@ -501,16 +464,6 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
                     recreate();
                 })
                 .show());
-    }
-
-    /** Language and theme are app-wide, so they join every computer's choices. */
-    private String defaultsFor(Computers.Computer computer) {
-        String extra = global();
-        for (String key : new String[] {"lang", "theme"}) {
-            String value = getPreferences(MODE_PRIVATE).getString(key, "");
-            if (!value.isEmpty()) extra += (extra.isEmpty() ? "" : ",") + key + "=" + value;
-        }
-        return computer.defaultsScript(extra);
     }
 
     private String global() {
@@ -522,12 +475,10 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         String off = getString(R.string.off);
         choice(list, target, saved, R.string.control, "touch", new String[] {getString(R.string.mouse), "mouse", getString(R.string.touch), "direct"});
         choice(list, target, saved, R.string.stream, "dataSaver", new String[] {getString(R.string.maxxing), "false", getString(R.string.data_saver), "true"});
-        choice(list, target, saved, R.string.optimize, "preset", new String[] {getString(R.string.game), "game", getString(R.string.desktop), "desktop"});
         choice(list, target, saved, R.string.bitrate, "bitrate", new String[] {"5 Mbps", "5", "10 Mbps", "10", "20 Mbps", "20", "30 Mbps", "30", "50 Mbps", "50"});
         choice(list, target, saved, R.string.fps, "fpsCap", new String[] {"30", "30", "60", "60", "90", "90", "120", "120"});
         choice(list, target, saved, R.string.resolution, "maxHeight", new String[] {"720p", "720", "1080p", "1080", "1440p", "1440"});
         choice(list, target, saved, R.string.sound, "audio", new String[] {on, "true", off, "false"});
-        choice(list, target, saved, R.string.stats, "hud", new String[] {on, "true", off, "false"});
     }
 
     /** `options` holds label, value pairs; the first choice leaves the key unset. */
@@ -541,7 +492,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
             values[i] = options[2 * i - 1];
         }
         int chosen = Math.max(0, java.util.Arrays.asList(values).indexOf(target.pref(key)));
-        line(list, getString(title) + ": " + names[chosen], v -> new AlertDialog.Builder(this)
+        pieces.row(list, 0, getString(title), null, names[chosen], () -> new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setSingleChoiceItems(names, chosen, (dialog, which) -> {
                     target.setPref(key, values[which]);
@@ -549,11 +500,6 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
                     saved.run();
                 })
                 .show());
-    }
-
-    private static boolean isHostPage(String url) {
-        String path = Uri.parse(url).getPath();
-        return path != null && (path.startsWith("/agents") || path.startsWith("/settings"));
     }
 
     private void fillList(LinearLayout tabs, Grid list) {
@@ -609,13 +555,14 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         screen.setColorFilter(FAINT);
         ImageButton more = new ImageButton(this);
         more.setImageResource(R.drawable.ic_ellipsis_vertical);
+        more.setColorFilter(INK);
         more.setBackground(pressable(rounded(Color.TRANSPARENT)));
         more.setContentDescription(getString(R.string.more));
 
         LinearLayout card = new LinearLayout(this);
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(dp(16), dp(12), dp(4), dp(12));
-        card.setBackground(pressable(outlined()));
+        card.setBackground(pressable(rounded(CARD)));
         card.addView(screen, new LinearLayout.LayoutParams(dp(20), dp(20)));
         LinearLayout.LayoutParams middle = new LinearLayout.LayoutParams(0, -2, 1);
         middle.setMargins(dp(12), 0, dp(12), 0);
@@ -776,7 +723,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         box.setTag(id);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(16), dp(12), dp(12), dp(12));
-        box.setBackground(outlined());
+        box.setBackground(rounded(CARD));
         LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
         layout.topMargin = dp(4);
         whole.addView(box, layout);
@@ -796,7 +743,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         button.setAllCaps(false);
         button.setText(title);
         button.setTextColor(INK);
-        button.setBackground(pressable(outlined()));
+        button.setBackground(pressable(rounded(CARD)));
         button.setFilterTouchesWhenObscured(true);
         // Enter alone never answers.
         button.setOnKeyListener((v, code, event) ->
@@ -814,7 +761,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
 
     @Override
     public boolean inSession() {
-        return web != null && !isHostPage(address);
+        return remote != null;
     }
 
     @Override
@@ -853,21 +800,17 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (!inSession()) return super.dispatchKeyEvent(event);
-        View page = fullscreen != null ? fullscreen : web;
         switch (Controls.route(event.getKeyCode(), event.getSource())) {
             case PAGE:
-                page.dispatchKeyEvent(event);
+                super.dispatchKeyEvent(event);
                 return true;
             case SELECT:
-                page.dispatchKeyEvent(new KeyEvent(event.getDownTime(), event.getEventTime(), event.getAction(),
-                        KeyEvent.KEYCODE_BUTTON_SELECT, event.getRepeatCount(), event.getMetaState(),
-                        event.getDeviceId(), 0, event.getFlags(), event.getSource()));
                 return true;
             case MOUSE_BACK:
                 // Decided on release: by then a real Back button has also arrived as a mouse button.
                 if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) mouseBackButton = false;
                 if (event.getAction() == KeyEvent.ACTION_UP) {
-                    if (!mouseBackButton && !event.isCanceled()) rightClick();
+                    if (!mouseBackButton && !event.isCanceled()) remote.rightClick();
                     mouseBackButton = false;
                 }
                 return true;
@@ -880,10 +823,8 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
         if (!inSession()) return super.dispatchGenericMotionEvent(event);
         watchMouse(event);
-        if (!event.isFromSource(InputDevice.SOURCE_CLASS_JOYSTICK)) return super.dispatchGenericMotionEvent(event);
         // Taken here, so that Android makes no D-pad keys out of the sticks and moves no focus.
-        (fullscreen != null ? fullscreen : web).dispatchGenericMotionEvent(event);
-        return true;
+        return event.isFromSource(InputDevice.SOURCE_CLASS_JOYSTICK) || super.dispatchGenericMotionEvent(event);
     }
 
     @Override
@@ -894,21 +835,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
 
     private void watchMouse(MotionEvent event) {
         if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) return;
-        mouseX = event.getX();
-        mouseY = event.getY();
         if ((event.getButtonState() & MotionEvent.BUTTON_BACK) != 0) mouseBackButton = true;
-    }
-
-    /** A secondary button click where the pointer last was. In script: Android ignores a made-up one. */
-    private void rightClick() {
-        int[] at = new int[2];
-        web.getLocationInWindow(at);
-        float density = getResources().getDisplayMetrics().density;
-        web.evaluateJavascript("((x,y)=>{const e=document.elementFromPoint(x,y);if(!e)return;"
-                + "for(const [t,b] of [['pointerdown',2],['mousedown',2],['pointerup',0],['mouseup',0],['contextmenu',0]])"
-                + "e.dispatchEvent(new (t.startsWith('pointer')?PointerEvent:MouseEvent)(t,{bubbles:true,cancelable:true,"
-                + "pointerType:'mouse',button:2,buttons:b,clientX:x,clientY:y}))})("
-                + (mouseX - at[0]) / density + "," + (mouseY - at[1]) / density + ")", null);
     }
 
     private void showState(TextView view, boolean online) {
@@ -940,7 +867,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
             return true;
         });
         if (minimized.containsKey(origin)) menu.getMenu().add(R.string.disconnect).setOnMenuItemClickListener(item -> {
-            minimized.remove(origin).destroy();
+            minimized.remove(origin).close();
             changed.run();
             return true;
         });
@@ -968,7 +895,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
             return true;
         });
         menu.getMenu().add(R.string.delete).setOnMenuItemClickListener(item -> {
-            if (minimized.containsKey(origin)) minimized.remove(origin).destroy();
+            if (minimized.containsKey(origin)) minimized.remove(origin).close();
             List<Computers.Computer> all = loadComputers();
             all.removeIf(other -> other.address.equals(computer.address));
             saveComputers(all);
@@ -999,9 +926,66 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         List<Computers.Computer> all = loadComputers();
         Computers.use(all, target);
         saveComputers(all);
-        defaults = defaultsFor(all.get(0));
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
-        openWeb(target);
+        openRemote(all.get(0));
+    }
+
+    private void openRemote(Computers.Computer computer) {
+        closeScreen();
+        String origin = Address.origin(computer.address);
+        remote = minimized.remove(origin);
+        if (remote == null) {
+            Remote.Options options = new Remote.Options();
+            String global = global();
+            options.sound = !computer.choice("audio", global).equals("false");
+            options.fps = number(computer.choice("fpsCap", global), options.fps);
+            options.bitrate = number(computer.choice("bitrate", global), 0);
+            options.maxHeight = number(computer.choice("maxHeight", global), 0);
+            boolean dataSaver = computer.choice("dataSaver", global).equals("true");
+            remote = new RemoteScreen(this, computer.address, options, dataSaver, computer.choice("touch", global).equals("direct"), new RemoteScreen.Actions() {
+                @Override
+                public void minimize() { MainActivity.this.minimize(); }
+
+                @Override
+                public void disconnect() { showAddress(); }
+
+                @Override
+                public void agents() {
+                    MainActivity.this.minimize();
+                    openAgents(computer, true);
+                }
+
+                @Override
+                public void pickFiles() {
+                    startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
+                            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), SEND_FILES);
+                }
+
+                @Override
+                public void touchMode(boolean direct) { change(computer, found -> found.setPref("touch", direct ? "direct" : "mouse")); }
+            });
+        }
+        root.addView(remote, new FrameLayout.LayoutParams(-1, -1));
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        systemBars();
+        remote.minimize(false);
+    }
+
+    private static int number(String text, int otherwise) {
+        return text.matches("[0-9]{1,4}") ? Integer.parseInt(text) : otherwise;
+    }
+
+    /** A phone on its side has no height to spare. */
+    private void systemBars() {
+        if (Build.VERSION.SDK_INT < 30) return;
+        WindowInsetsController bars = getWindow().getInsetsController();
+        if (bars == null) return;
+        if (remote != null && getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
+            bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            bars.hide(WindowInsets.Type.systemBars());
+        } else {
+            bars.show(WindowInsets.Type.systemBars());
+        }
     }
 
     private int dp(int value) {
@@ -1011,13 +995,7 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     private GradientDrawable rounded(int color) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(color);
-        shape.setCornerRadius(dp(10));
-        return shape;
-    }
-
-    private GradientDrawable outlined() {
-        GradientDrawable shape = rounded(CARD);
-        shape.setStroke(dp(1), LINE);
+        shape.setCornerRadius(dp(14));
         return shape;
     }
 
@@ -1025,81 +1003,91 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
         return new RippleDrawable(ColorStateList.valueOf(0x33A1A1AA), shape, rounded(Color.WHITE));
     }
 
-    private void openWeb(String target) {
-        devices = null;
-        root.removeAllViews();
-        address = target;
-        WebView kept = isHostPage(target) ? null : minimized.remove(Address.origin(target));
-        if (kept != null) {
-            web = kept;
-            defaults = "";
-            root.addView(web, new FrameLayout.LayoutParams(-1, -1));
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            tellMinimized(web, false);
-            web.requestFocus();
-            return;
-        }
-        web = new WebView(this);
-        web.setTag(target);
-        WebSettings settings = web.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
-        web.addJavascriptInterface(new Bridge(web), "TailRemoteApp");
-        web.setWebViewClient(new Pages());
-        web.setWebChromeClient(new Chrome());
-        web.setDownloadListener((url, agent, disposition, type, size) -> download(url, disposition, type));
-        root.addView(web, new FrameLayout.LayoutParams(-1, -1));
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        web.loadUrl(target);
-        web.requestFocus();
+    private void open(View screen) {
+        root.setBackgroundColor(((android.graphics.drawable.ColorDrawable) screen.getBackground()).getColor());
+        root.addView(screen, new FrameLayout.LayoutParams(-1, -1));
+        screen.requestFocus();
     }
 
-    private void closeWeb() {
-        leaveFullscreen();
+    private void openAgents(Computers.Computer computer, boolean back) {
+        closeScreen();
+        cameFrom = back ? computer : null;
+        AgentsList list = AgentsList.of(this, computer);
+        list.host.again();
+        agents = new AgentsScreen(this, list, isLight(), speech, new AgentsScreen.Actions() {
+            @Override
+            public void close() { leaveAgents(); }
+
+            @Override
+            public void pick(String type) { pickFor(type); }
+        });
+        open(agents);
+        agents.show(true);
+    }
+
+    private void leaveAgents() {
+        if (cameFrom != null) openRemote(cameFrom);
+        else showAddress();
+    }
+
+    private void openHostSettings(Computers.Computer computer) {
+        closeScreen();
+        AgentsHost host = AgentsList.of(this, computer).host;
+        host.again();
+        hostSettings = new HostSettings(this, host, computer, isLight(), this::goBack);
+        open(hostSettings);
+        hostSettings.show(true);
+    }
+
+    private boolean isLight() { return getPreferences(MODE_PRIVATE).getString("theme", "").equals("light"); }
+
+    /** Files of a kind, or a new photo, which also stays in the gallery. */
+    private void pickFor(String type) {
+        Intent pick;
+        if (type != null) pick = new Intent(Intent.ACTION_GET_CONTENT).setType(type).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        else {
+            android.content.ContentValues values = new android.content.ContentValues();
+            values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "photo-" + System.currentTimeMillis() + ".jpg");
+            values.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+            photo = getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+            pick = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).putExtra(android.provider.MediaStore.EXTRA_OUTPUT, photo);
+        }
+        try {
+            startActivityForResult(pick, type == null ? TAKE_PHOTO : PICK_FILES);
+        } catch (ActivityNotFoundException e) {
+            dropPhoto();
+            toast(getString(R.string.agents_no_app));
+        }
+    }
+
+    private void dropPhoto() {
+        if (photo != null) getContentResolver().delete(photo, null, null);
+        photo = null;
+    }
+
+    private void closeScreen() {
+        if (agents != null) agents.show(false);
+        agents = null;
+        if (hostSettings != null) hostSettings.show(false);
+        hostSettings = null;
         speech.mute();
         devices = null;
         root.removeAllViews();
+        root.setBackgroundColor(PAGE);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if (web != null) web.destroy();
-        web = null;
-        address = null;
-        mediaRequest = null;
+        if (remote != null) remote.close();
+        remote = null;
+        systemBars();
     }
 
     @Override
     protected void onDestroy() {
         if (asking != null) asking.dismiss();
-        closeWeb();
-        minimized.values().forEach(WebView::destroy);
+        closeScreen();
+        minimized.values().forEach(RemoteScreen::close);
         speech.close();
         ai.close();
         super.onDestroy();
-    }
-
-    private void leaveFullscreen() {
-        if (fullscreen == null) return;
-        root.removeView(fullscreen);
-        fullscreen = null;
-        if (web != null) web.setVisibility(View.VISIBLE);
-        if (Build.VERSION.SDK_INT >= 30) getWindow().getInsetsController().show(WindowInsets.Type.systemBars());
-        fullscreenDone.onCustomViewHidden();
-    }
-
-    private void download(String url, String disposition, String type) {
-        // The host's cookie goes with the request, so never send it anywhere else.
-        if (!Address.sameOrigin(address, url)) return;
-        String name = URLUtil.guessFileName(url, disposition, type);
-        DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url))
-                .setTitle(name)
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
-        String cookies = CookieManager.getInstance().getCookie(url);
-        if (cookies != null) request.addRequestHeader("Cookie", cookies);
-        getSystemService(DownloadManager.class).enqueue(request);
-        toast(getString(R.string.downloading, name));
     }
 
     private void toast(String text) {
@@ -1109,7 +1097,12 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
-        if (code != PICK_FILES || filesDone == null) return;
+        if (code == TAKE_PHOTO) {
+            if (result == RESULT_OK && photo != null && agents != null) agents.picked(List.of(photo));
+            else dropPhoto();
+            photo = null;
+        }
+        if (code != SEND_FILES && code != PICK_FILES) return;
         Uri[] picked = null;
         if (result == RESULT_OK && data != null) {
             ClipData many = data.getClipData();
@@ -1120,222 +1113,16 @@ public final class MainActivity extends Activity implements AiWatch.Screen {
                 picked = new Uri[] {data.getData()};
             }
         }
-        filesDone.onReceiveValue(picked);
-        filesDone = null;
+        if (picked == null) return;
+        if (code == SEND_FILES && remote != null) remote.send(List.of(picked));
+        if (code == PICK_FILES && agents != null) agents.picked(List.of(picked));
     }
 
     @Override
     public void onRequestPermissionsResult(int code, String[] names, int[] results) {
         super.onRequestPermissionsResult(code, names, results);
-        if (code == ASK_MEDIA) answerMedia();
+        if (code == RemoteScreen.ASK_MIC && remote != null) remote.micAnswered(results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED);
         if (code == Speech.ASK_SPEECH) speech.permitted(results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED);
         if (code == AiWatch.ASK_NOTIFY) ai.say();
-    }
-
-    private static String androidPermission(String resource) {
-        if (resource.equals(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) return Manifest.permission.RECORD_AUDIO;
-        if (resource.equals(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) return Manifest.permission.CAMERA;
-        return null;
-    }
-
-    private void answerMedia() {
-        if (mediaRequest == null) return;
-        List<String> granted = new ArrayList<>();
-        for (String resource : mediaRequest.getResources()) {
-            String permission = androidPermission(resource);
-            if (permission != null && checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED)
-                granted.add(resource);
-        }
-        if (granted.isEmpty()) mediaRequest.deny();
-        else mediaRequest.grant(granted.toArray(new String[0]));
-        mediaRequest = null;
-    }
-
-    /** A minimized page gets nothing. */
-    private final class Bridge {
-        private final WebView page;
-
-        Bridge(WebView page) {
-            this.page = page;
-        }
-
-        /** The close button of the page's bottom bar. */
-        @JavascriptInterface
-        public void disconnect() {
-            runOnUiThread(() -> {
-                if (web == page) askToLeave();
-            });
-        }
-
-        @JavascriptInterface
-        public String readText() {
-            if (web != page) return "";
-            ClipData clip = getSystemService(ClipboardManager.class).getPrimaryClip();
-            if (clip == null || clip.getItemCount() == 0) return "";
-            CharSequence text = clip.getItemAt(0).coerceToText(MainActivity.this);
-            return text == null ? "" : text.toString();
-        }
-
-        @JavascriptInterface
-        public void writeText(String text) {
-            if (web != page) return;
-            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("TailRemote", text));
-        }
-
-        /** "image/png,<base64>", or nothing when the clipboard holds no picture. */
-        @JavascriptInterface
-        public String readPicture() {
-            if (web != page) return "";
-            ClipData clip = getSystemService(ClipboardManager.class).getPrimaryClip();
-            Uri uri = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).getUri();
-            if (uri == null || !"content".equals(uri.getScheme())) return "";
-            String type = getContentResolver().getType(uri);
-            if (type == null || !type.matches("image/[a-zA-Z0-9.+-]+")) return "";
-            try (InputStream in = getContentResolver().openInputStream(uri)) {
-                if (in == null) return "";
-                ByteArrayOutputStream all = new ByteArrayOutputStream();
-                byte[] part = new byte[65536];
-                for (int n; (n = in.read(part)) > 0; ) {
-                    all.write(part, 0, n);
-                    if (all.size() > MAX_PICTURE) {
-                        runOnUiThread(() -> toast(getString(R.string.picture_too_big)));
-                        return "";
-                    }
-                }
-                return type + "," + Base64.encodeToString(all.toByteArray(), Base64.NO_WRAP);
-            } catch (IOException | SecurityException e) {
-                return "";
-            }
-        }
-
-        @JavascriptInterface
-        public void listen(int id, String lang) {
-            onPage(() -> speech.listen(id, lang));
-        }
-
-        @JavascriptInterface
-        public void mute() {
-            onPage(speech::mute);
-        }
-
-        private void onPage(Runnable act) {
-            runOnUiThread(() -> {
-                if (web == page) act.run();
-            });
-        }
-    }
-
-    private final class Pages extends WebViewClient {
-        @Override
-        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            Uri url = request.getUrl();
-            // Only the host may run in here, because the page can use the clipboard bridge.
-            if (Address.sameOrigin((String) view.getTag(), url.toString())) return false;
-            String scheme = url.getScheme();
-            if (request.isForMainFrame() && request.hasGesture() && ("http".equals(scheme) || "https".equals(scheme))) {
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, url));
-                } catch (ActivityNotFoundException e) {
-                    toast(url.toString());
-                }
-            }
-            return true;
-        }
-
-        // The clipboard bridge is visible to every frame, so nothing from another origin may load,
-        // including form posts and frames, which shouldOverrideUrlLoading does not see.
-        @Override
-        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-            if (Address.sameOrigin((String) view.getTag(), request.getUrl().toString())) return null;
-            return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
-        }
-
-        @Override
-        public void onPageStarted(WebView view, String url, Bitmap icon) {
-            view.evaluateJavascript(SHIM + defaults, null);
-            defaults = "";
-        }
-
-        @Override
-        public void onPageFinished(WebView view, String url) {
-            view.evaluateJavascript(SHIM, null);
-            if (view != web) tellMinimized(view, true);
-        }
-
-        @Override
-        public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-            if (!request.isForMainFrame() || view != web) return;
-            toast(getString(R.string.load_failed, error.getDescription()));
-            view.post(MainActivity.this::showAddress);
-        }
-    }
-
-    private final class Chrome extends WebChromeClient {
-        // Replaces the grey play icon WebView shows before the first video frame.
-        @Override
-        public Bitmap getDefaultVideoPoster() {
-            return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
-        }
-
-        @Override
-        public void onPermissionRequest(PermissionRequest request) {
-            if (web == null || !Address.sameOrigin(address, request.getOrigin().toString())) {
-                request.deny();
-                return;
-            }
-            if (mediaRequest != null) mediaRequest.deny();
-            mediaRequest = request;
-            List<String> missing = new ArrayList<>();
-            for (String resource : request.getResources()) {
-                String permission = androidPermission(resource);
-                if (permission != null && checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED)
-                    missing.add(permission);
-            }
-            if (missing.isEmpty()) answerMedia();
-            else requestPermissions(missing.toArray(new String[0]), ASK_MEDIA);
-        }
-
-        @Override
-        public void onPermissionRequestCanceled(PermissionRequest request) {
-            if (mediaRequest == request) mediaRequest = null;
-        }
-
-        @Override
-        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> done, FileChooserParams params) {
-            if (view != web) return false;
-            if (filesDone != null) filesDone.onReceiveValue(null);
-            filesDone = done;
-            Intent pick = params.createIntent();
-            pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
-            try {
-                startActivityForResult(pick, PICK_FILES);
-            } catch (ActivityNotFoundException e) {
-                filesDone = null;
-                return false;
-            }
-            return true;
-        }
-
-        @Override
-        public void onShowCustomView(View view, CustomViewCallback done) {
-            if (fullscreen != null || web == null) {
-                done.onCustomViewHidden();
-                return;
-            }
-            fullscreen = view;
-            fullscreenDone = done;
-            web.setVisibility(View.INVISIBLE);
-            root.addView(view, new FrameLayout.LayoutParams(-1, -1));
-            if (Build.VERSION.SDK_INT >= 30) {
-                WindowInsetsController bars = getWindow().getInsetsController();
-                bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                bars.hide(WindowInsets.Type.systemBars());
-            }
-        }
-
-        @Override
-        public void onHideCustomView() {
-            leaveFullscreen();
-        }
     }
 }

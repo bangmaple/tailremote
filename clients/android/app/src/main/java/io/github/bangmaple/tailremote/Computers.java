@@ -28,6 +28,15 @@ final class Computers {
             return "";
         }
 
+        /** This computer's choice, or else the one for all computers. */
+        String choice(String key, String global) {
+            String own = pref(key);
+            if (!own.isEmpty()) return own;
+            Computer all = new Computer(address);
+            all.prefs = global;
+            return all.pref(key);
+        }
+
         void setPref(String key, String value) {
             StringBuilder next = new StringBuilder();
             for (String pair : prefs.split(",")) {
@@ -35,34 +44,6 @@ final class Computers {
             }
             if (!value.isEmpty()) next.append(key).append('=').append(value);
             prefs = next.toString().replaceAll(",$", "");
-        }
-
-        /** This computer's choices over the ones for all computers. */
-        String defaultsScript(String global) {
-            Computer all = new Computer(address);
-            all.prefs = global;
-            for (String pair : prefs.split(",")) {
-                int at = pair.indexOf('=');
-                if (at > 0) all.setPref(pair.substring(0, at), pair.substring(at + 1));
-            }
-            return all.defaultsScript();
-        }
-
-        /** The preferences as the object web/app.js reads. Only known words pass. */
-        String defaultsScript() {
-            StringBuilder values = new StringBuilder();
-            for (String pair : prefs.split(",")) {
-                if (!pair.matches("(touch=(mouse|direct))|((dataSaver|audio|hud)=(true|false))|((bitrate|fpsCap|maxHeight)=[0-9]{1,4})|(lang=(en|vi))|(theme=light)|(preset=(game|desktop))")) continue;
-                String[] kv = pair.split("=");
-                String value = kv[0].equals("touch") || kv[0].equals("lang") || kv[0].equals("theme") || kv[0].equals("preset") ? "'" + kv[1] + "'" : kv[1];
-                values.append(kv[0]).append(':').append(value).append(',');
-            }
-            return values.length() == 0 ? "" : "window.tailremoteDefaults={" + values + "};";
-        }
-
-        /** Another page on the same host. The token stays out: these pages are for the tailnet. */
-        String page(String path) {
-            return Address.origin(address) + path;
         }
 
         /** Host and port only, because the address may hold a token. */
