@@ -272,7 +272,7 @@ final class AgentChat: ObservableObject {
             var first = first
             var found: [AgentMessage] = [], seen = size
             // Long stretches of tool output hold no messages, so look a few pages further.
-            for _ in 0..<5 where found.isEmpty && (first || before > 0) {
+            for _ in 0..<25 where found.count < 10 && (first || before > 0) {
                 var query = who.merging(["before": "\(first ? 0 : before)"]) { $1 }
                 if !first && !chain.isEmpty { query["chain"] = chain }
                 let page: MessagePage = try await host.get(path + "/messages", query)

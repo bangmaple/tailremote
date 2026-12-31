@@ -224,7 +224,7 @@ final class RemoteScreen extends FrameLayout implements Remote.Screen {
 
     /** Out of sight the connection stays, but quiet and small. */
     void minimize(boolean on) {
-        minimized = on;
+        minimized = remote.resting = on;
         if (on) {
             closeSheet();
             view.keyboard(false);

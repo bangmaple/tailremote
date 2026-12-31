@@ -5,26 +5,6 @@ import UIKit
 /// Turns speech into text. WebKit's own recognizer hears nothing while the page plays the computer's sound.
 @MainActor
 final class Dictation {
-    /// The part of the Web Speech API that web/agents/voice.js uses.
-    static let shim = """
-    (() => {
-      let last = 0, open = null;
-      const tell = (body) => webkit.messageHandlers.speech.postMessage(body);
-      window.SpeechRecognition = class {
-        start() { this.id = ++last; open = this; tell({ id: this.id, lang: this.lang || '' }); }
-        abort() { if (open !== this) return; open = null; tell({}); setTimeout(() => this.onend?.()); }
-      };
-      window.tailremoteHeard = (id, text, error) => {
-        const it = open;
-        if (it?.id !== id) return;
-        if (!error) return it.onresult?.({ resultIndex: 0, results: [Object.assign([{ transcript: text }], { isFinal: false })] });
-        open = null;
-        it.onerror?.({ error });
-        it.onend?.();
-      };
-    })();
-    """
-
     /// Gets the number given to `start`, all text heard since then, and what went wrong or "".
     private let hears: (Int, String, String) -> Void
     private let engine = AVAudioEngine()

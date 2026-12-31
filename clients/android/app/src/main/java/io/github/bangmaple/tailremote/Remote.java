@@ -75,6 +75,8 @@ final class Remote {
     private int width, height;
     private boolean needKey = true;
     private volatile boolean shown;
+    /** Out of sight: a new connection starts quiet too, and nobody waits for a picture. */
+    volatile boolean resting;
     private long askedForKey;
     volatile boolean askedForSound;
     private volatile boolean stopped, muted;
@@ -254,11 +256,12 @@ final class Remote {
         if (offer == null) { hangUp(false); later(new Reply()); return; }
         try {
             Options chosen = options;
+            int most = resting ? 1 : chosen.bitrate;
             askedForSound = chosen.sound;
             JSONObject body = new JSONObject().put("sdp", offer).put("displayID", display.getString("id"))
-                    .put("fps", chosen.fps).put("audio", chosen.sound).put("showCursor", false)
+                    .put("fps", resting ? 30 : chosen.fps).put("audio", chosen.sound).put("showCursor", false)
                     .put("clientId", clientId).put("codec", codec);
-            if (chosen.bitrate > 0) body.put("maxBitrateMbps", chosen.bitrate);
+            if (most > 0) body.put("maxBitrateMbps", most);
             if (chosen.maxHeight > 0) body.put("maxWidth", 16384).put("maxHeight", chosen.maxHeight);
             if (switchDirection) body.put("switchDirection", true);
             reply = request("POST", "/api/offer", body, 15000);
@@ -396,7 +399,7 @@ final class Remote {
     /** A screen that stands still sends few pictures, and a decoder may hold back the first ones. */
     private void untilShown(Core which) {
         if (which != core || shown || stopped) return;
-        askForKey(true);
+        if (!resting) askForKey(true);
         work.postDelayed(() -> untilShown(which), 500);
     }
 

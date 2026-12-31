@@ -42,6 +42,8 @@ pub enum Channel {
 pub struct Sender {
     queue: mpsc::Sender<(Channel, Vec<u8>)>,
     wake: UnixStream,
+    /// The other end stays open as long as this one: writing to a closed pipe would end the whole app (SIGPIPE).
+    _woken: Arc<UnixStream>,
     stopped: Arc<AtomicBool>,
     pub camera_waiting: Arc<AtomicUsize>,
 }
@@ -77,7 +79,7 @@ pub struct Connection {
     /// Messages that must arrive and wait for room or for the channel to open: input and camera.
     waiting: [VecDeque<Vec<u8>>; 2],
     queue: mpsc::Receiver<(Channel, Vec<u8>)>,
-    woken: UnixStream,
+    woken: Arc<UnixStream>,
     stopped: Arc<AtomicBool>,
     camera_waiting: Arc<AtomicUsize>,
     listen: Option<Listen>,
@@ -125,7 +127,8 @@ impl Connection {
         wake.set_nonblocking(true)?;
         woken.set_nonblocking(true)?;
         let (stopped, camera_waiting) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
-        let sender = Sender { queue: send, wake, stopped: stopped.clone(), camera_waiting: camera_waiting.clone() };
+        let woken = Arc::new(woken);
+        let sender = Sender { queue: send, wake, _woken: woken.clone(), stopped: stopped.clone(), camera_waiting: camera_waiting.clone() };
         let connection = Connection {
             rtc, socket, local, channels, queue, woken, stopped, camera_waiting,
             pending: Some(pending),
@@ -158,7 +161,7 @@ impl Connection {
                 return Err("host stopped answering".into());
             }
             self.sleep_until(next);
-            while self.woken.read(&mut packet).is_ok_and(|n| n > 0) {}
+            while (&*self.woken).read(&mut packet).is_ok_and(|n| n > 0) {}
             self.rtc.handle_input(Input::Timeout(Instant::now()))?;
             // A burst is read at once, but keys must not wait for the end of a long one.
             for _ in 0..64 {

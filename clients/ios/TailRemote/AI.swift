@@ -137,6 +137,8 @@ final class AIWatch: ObservableObject {
         var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
         parts?.scheme = url.scheme?.lowercased()
         parts?.path = ""
+        parts?.query = nil
+        parts?.fragment = nil
         if url.port == (parts?.scheme == "https" ? 443 : 80) { parts?.port = nil }
         return parts?.string?.lowercased() ?? ""
     }

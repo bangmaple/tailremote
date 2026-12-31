@@ -41,7 +41,6 @@ struct Root: View {
     }
 }
 
-/// The same neutrals as the page the viewer shows.
 extension Color {
     static let page = themed(0xFAFAFA, 0x09090B)
     static let card = themed(0xFFFFFF, 0x141417)
@@ -61,8 +60,8 @@ extension Color {
 @MainActor private let isPad = UIDevice.current.userInterfaceIdiom == .pad
 
 struct ContentView: View {
-    /// One of the host's pages, over the tabs.
-    @State private var page: URL?
+    /// The computer whose settings are over the tabs.
+    @State private var page: Computer?
     /// The computer whose agents are on screen, over everything else.
     @State private var agents: Computer?
     @AppStorage("agentScale") private var agentScale = 1.0
@@ -70,7 +69,6 @@ struct ContentView: View {
     @State private var sessions: [Session] = []
     @State private var front: URL?
     @State private var problem: String?
-    @State private var leaving = false
     @State private var tab = 0
     @StateObject private var ai = AIWatch()
     @ObservedObject private var asks = AskWatch.shared
@@ -78,7 +76,6 @@ struct ContentView: View {
 
     struct Session: Identifiable {
         let address: URL
-        var hasBar = false
         var id: URL { address }
     }
 
@@ -90,7 +87,7 @@ struct ContentView: View {
             return
         }
         if address.path.hasPrefix("/settings") {
-            page = address
+            page = saved(address)
             return
         }
         if let known = sessions.first(where: { Address.sameOrigin($0.address, address) }) {
@@ -102,7 +99,11 @@ struct ContentView: View {
     }
 
     private func showAgents(_ address: URL) {
-        agents = SavedComputers.load().first { Address.sameOrigin($0.address, address) } ?? Computer(address: address)
+        agents = saved(address)
+    }
+
+    private func saved(_ address: URL) -> Computer {
+        SavedComputers.load().first { Address.sameOrigin($0.address, address) } ?? Computer(address: address)
     }
 
     private func close(_ address: URL) {
@@ -129,7 +130,7 @@ struct ContentView: View {
                 // A computer may have been added, renamed or deleted.
                 asks.start()
             }
-            .onChange(of: page) { if let address = $0 { ai.opened(address) } }
+            .onChange(of: page) { if let address = $0?.address { ai.opened(address) } }
             .onChange(of: agents) { if let address = $0?.address { ai.opened(address) } }
             .onChange(of: front) {
                 if let address = $0 {
@@ -163,15 +164,11 @@ struct ContentView: View {
             }
     }
 
-    private func defaults(_ address: URL) -> String {
-        SavedComputers.load().first { Address.sameOrigin($0.address, address) }?.defaultsScript ?? ""
-    }
-
     private var screen: some View {
         ZStack {
             under.accessibilityHidden(inSession || agents != nil)
             ForEach(sessions) { session in
-                viewer(session)
+                remote(session)
                     .opacity(session.address == front ? 1 : 0)
                     .allowsHitTesting(session.address == front)
                     .accessibilityHidden(session.address != front || agents != nil)
@@ -186,59 +183,28 @@ struct ContentView: View {
         .persistentSystemOverlays(inSession && agents == nil ? .hidden : .automatic)
         // The first swipe from an edge stays with the computer on screen.
         .defersSystemGestures(on: isPad && inSession && agents == nil ? .all : [])
-        // On iPad a dialog is a popover, and the button that opens it is inside the page: use a centred alert.
-        .confirmationDialog("Leave this computer?", isPresented: Binding(get: { leaving && !isPad }, set: { leaving = $0 }),
-                            titleVisibility: .visible) { choices }
-        .alert("Leave this computer?", isPresented: Binding(get: { leaving && isPad }, set: { leaving = $0 })) {
-            choices
-            Button("Cancel", role: .cancel) {}
-        }
     }
 
-    @ViewBuilder private var choices: some View {
-        Button("Minimize") { front = nil }
-        Button("Disconnect", role: .destructive) { if let front { close(front) } }
-    }
-
-    private func viewer(_ session: Session) -> some View {
-        Viewer(address: session.address, defaults: defaults(session.address), minimized: session.address != front || agents != nil) { message in
-            problem = message
-            close(session.address)
-        } said: { message in
-            if message == "bar", let index = sessions.firstIndex(where: { $0.id == session.id }) { sessions[index].hasBar = true }
-            if message == "disconnect", front == session.address { leaving = true }
-            if message == "agents", front == session.address { withAnimation { showAgents(session.address) } }
-        }
-        .ignoresSafeArea(.container)
-        .overlay(alignment: .topLeading) {
-            // For pages without a bottom bar: older hosts, or a page that did not load.
-            if !session.hasBar {
-                Button { leaving = true } label: {
-                    // Not .opacity on the button: over the web view its taps then go to the page.
-                    Image("x").opacity(0.5).padding(10).background(.thinMaterial, in: Circle())
-                }
-                .accessibilityLabel("Disconnect")
-                .padding(8)
+    private func remote(_ session: Session) -> some View {
+        let saved = SavedComputers.load().first { Address.sameOrigin($0.address, session.address) }
+        return RemoteScreen(address: session.address, prefs: GlobalPrefs.load().merging(saved?.prefs ?? [:]) { $1 },
+                            minimized: session.address != front || agents != nil) { action in
+            switch action {
+            case .minimize: front = nil
+            case .disconnect: close(session.address)
+            case .agents: withAnimation { showAgents(session.address) }
+            case .touch(let direct):
+                var list = SavedComputers.load()
+                guard let index = list.firstIndex(where: { Address.sameOrigin($0.address, session.address) }) else { return }
+                list[index].prefs = (list[index].prefs ?? [:]).merging(["touch": direct ? "direct" : "mouse"]) { $1 }
+                SavedComputers.save(list)
             }
         }
     }
 
     @ViewBuilder private var under: some View {
         if let page {
-            // These pages have their own header, so the way back sits above them, not on top.
-            VStack(spacing: 0) {
-                HStack {
-                    Button("Done") { self.page = nil }.frame(minWidth: 60, minHeight: 44)
-                    Spacer()
-                }
-                .padding(.horizontal, 8)
-                Viewer(address: page, defaults: defaults(page)) { message in
-                    problem = message
-                    self.page = nil
-                } said: { _ in }
-                    .ignoresSafeArea(.container, edges: .bottom)
-            }
-            .background(Color.page)
+            HostSettings(computer: page) { self.page = nil }
         } else {
             TabView(selection: $tab) {
                 Home(ai: ai, problem: $problem, connected: sessions.map(\.address), close: close, open: open)
@@ -408,13 +374,10 @@ struct PrefsSection: View {
         Section(title) {
             choice("Control", "touch", [("Mouse", "mouse"), ("Touch", "direct")])
             choice("Stream", "dataSaver", [("Maxxing", "false"), ("Data Saver", "true")])
-            choice("Vietnamese typing", "phoneIme", [(isPad ? "This iPad's Telex/VNI" : "This phone's Telex/VNI", "on")])
-            choice("Optimize for", "preset", [("Games", "game"), ("Desktop work", "desktop")])
             choice("Bitrate", "bitrate", ["5", "10", "20", "30", "50"].map { (LocalizedStringKey("\($0) Mbps"), $0) })
             choice("Frame rate", "fpsCap", ["30", "60", "90", "120"].map { (LocalizedStringKey($0), $0) })
             choice("Resolution", "maxHeight", ["720", "1080", "1440"].map { (LocalizedStringKey("\($0)p"), $0) })
             choice("Sound", "audio", [("On", "true"), ("Off", "false")])
-            choice("Stats HUD", "hud", [("On", "true"), ("Off", "false")])
         }
         .listRowBackground(Color.card)
     }
@@ -472,7 +435,8 @@ struct Home: View {
             .refreshable { await check() }
             // The settings tab may have changed a computer.
             .onAppear { computers = SavedComputers.load() }
-            .task { await check() }
+            // Also after a computer was added or left.
+            .task(id: connected) { await check() }
             .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField("Name", text: $newName)
                 Button("Cancel", role: .cancel) {}

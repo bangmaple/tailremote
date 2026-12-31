@@ -16,7 +16,7 @@ final class AgentsHost {
 
     init(_ computer: Computer) { self.computer = computer }
 
-    private nonisolated static let session: URLSession = {
+    nonisolated static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false

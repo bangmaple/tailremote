@@ -16,7 +16,11 @@
 		A1000000000000000000000A = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SWIFT_VERSION = 5.0; SWIFT_COMPILATION_MODE = wholemodule; }; name = Release; };
 		A1000000000000000000000B = {isa = XCBuildConfiguration; buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/lib/$(PLATFORM_NAME)";
+				OTHER_LDFLAGS = ("-ltailremote_core", "-framework", Security);
+				SWIFT_OBJC_BRIDGING_HEADER = lib/tailremote_core.h;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = TailRemote;
@@ -35,7 +39,11 @@
 			}; name = Debug; };
 		A1000000000000000000000C = {isa = XCBuildConfiguration; buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/lib/$(PLATFORM_NAME)";
+				OTHER_LDFLAGS = ("-ltailremote_core", "-framework", Security);
+				SWIFT_OBJC_BRIDGING_HEADER = lib/tailremote_core.h;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = TailRemote;

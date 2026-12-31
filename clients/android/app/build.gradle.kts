@@ -8,7 +8,7 @@ android {
         applicationId = "io.github.bangmaple.tailremote"
         minSdk = 29
         targetSdk = 36
-        versionCode = 6
+        versionCode = 7
         versionName = "2.5.1"
     }
     compileOptions {

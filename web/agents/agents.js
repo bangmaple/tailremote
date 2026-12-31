@@ -907,12 +907,12 @@ function start() {
     try {
       const messages = [];
       // Long stretches of tool output hold no messages, so look a few pages further.
-      for (let i = 0; i < 5 && !messages.length && (first || before); i++) {
+      for (let i = 0; i < 25 && messages.length < 10 && (first || before); i++) {
         const page = await api(current, `messages?before=${before}${before && chain ? `&chain=${encodeURIComponent(chain)}` : ''}${who()}`);
         if (mine !== generation) return;
         if (first) learn(page);
         chain = page.chain || '';
-        messages.push(...page.messages);
+        messages.unshift(...page.messages);
         before = page.before;
         first = false;
       }

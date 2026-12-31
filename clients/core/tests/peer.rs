@@ -92,6 +92,7 @@ fn host(offer: String, answer: mpsc::Sender<String>, codec: fn(RtcConfig) -> Rtc
 }
 
 fn session(codec: &str, enable: fn(RtcConfig) -> RtcConfig) {
+    as_in_an_app();
     let (tell, heard) = mpsc::channel::<Heard>();
     let tell = Mutex::new(tell);
     let name = CString::new("127.0.0.1:9").unwrap();
@@ -164,8 +165,15 @@ fn h264() {
     });
 }
 
+/// An app in Swift does not ignore SIGPIPE as a Rust program does, and would end there.
+fn as_in_an_app() {
+    // SAFETY: no handler is involved.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+}
+
 #[test]
 fn closing_early() {
+    as_in_an_app();
     let (tell, heard) = mpsc::channel::<Heard>();
     let tell = Mutex::new(tell);
     let codec = CString::new("H265").unwrap();

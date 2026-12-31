@@ -351,10 +351,19 @@ static void test_device(void) {
     assert(second == place + 8);
     /* Who comes later starts at the newest whole picture, with what the decoder needs. */
     assert(write(adb_more[1], key, 8) == 8);
-    video(second, key, 8, false);
+    uint64_t third = video(second, key, 8, false);
     memcpy(text, start, 12);
     memcpy(text + 12, key, 8);
     video(0, text, 20, true);
+    /* A picture that comes in two halves with a pause: who got the first half starts over. */
+    static const char slow[] = "\0\0\0\1\x41HALF";
+    assert(write(adb_more[1], slow, 7) == 7);
+    uint64_t half = video(third, slow, 7, false);
+    assert(write(adb_more[1], slow + 7, 2) == 2);
+    memcpy(text + 20, slow, 9);
+    uint64_t fourth = video(half, text, 29, true);
+    assert(write(adb_more[1], next, 8) == 8);
+    video(fourth, next, 8, false);
     uint8_t *data;
     size_t size;
     assert(tr_agents_read_video("PHONE1", 0, 0, &data, &size) == 400);

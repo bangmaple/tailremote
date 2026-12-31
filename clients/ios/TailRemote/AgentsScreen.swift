@@ -52,11 +52,12 @@ struct AgentsScreen: View {
                     }
                 }
         } detail: {
-            if let id = list.selection {
-                NavigationStack { ChatScreen(list: list, chat: list.chat(id)) }.id(id)
-            } else {
-                Text(words("Choose a conversation")).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.agentPage)
+            // One stack for all: on a phone a new stack per conversation never appeared again, so its tasks did not start.
+            NavigationStack {
+                if let id = list.selection { ChatScreen(list: list, chat: list.chat(id)).id(id) } else {
+                    Text(words("Choose a conversation")).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.agentPage)
+                }
             }
         }
         .navigationSplitViewStyle(.balanced)

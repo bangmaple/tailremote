@@ -17,8 +17,8 @@
 #define MAX_KEPT (6u << 20)
 #define UNSEEN_MS 5000
 #define SIZE_CHECK_MS 1000
-/* The pieces of one picture follow each other faster than this. */
-#define PIECE_MS 4
+/* The pieces of one picture nearly always follow each other faster than this (measured: up to 11 ms). */
+#define PIECE_MS 12
 
 /* How often a recording may fail before the emulator counts as gone. */
 #define TRIES 3
@@ -34,6 +34,7 @@ typedef struct {
     size_t len;
     uint64_t base, key;  /* key: position of the newest picture that needs no other */
     uint64_t whole;      /* the pictures up to here are complete */
+    uint64_t cut;        /* whole was once here, in the middle of a picture that came slowly */
     uint8_t head[256];   /* what a decoder needs before the first picture */
     size_t head_len;
     int64_t seen;
@@ -191,8 +192,15 @@ static bool record(view_t *g, const char *id) {
         ssize_t n = ready > 0 ? recv(fd, piece, sizeof(piece), 0) : 0;
         if (ready > 0 && n <= 0) break;
         pthread_mutex_lock(&g->mu);
+        /* Inside a picture there are never two zeros followed by a zero or a one. */
+        bool starts = n > 2 && !piece[0] && !piece[1] && piece[2] < 2;
+        if (n > 0 && !waits && !starts) g->cut = g->whole;
+        if (waits && starts) {
+            g->whole = g->base + g->len;
+            pthread_cond_broadcast(&g->grew);
+        }
         if (n > 0) on = keep(g, piece, (size_t)n, &kind);
-        /* A reader takes its piece as whole pictures, so it is told when nothing more follows at once. */
+        /* A reader takes its piece as whole pictures, so it is told when the next one starts or nothing more follows. */
         if (!n && waits) {
             g->whole = g->base + g->len;
             pthread_cond_broadcast(&g->grew);
@@ -284,7 +292,7 @@ int tr_agents_read_video(const char *id, uint64_t from, int wait_ms, uint8_t **o
         if (!g->runs || strcmp(g->id, id)) status = 404;
     }
     if (status == 200) {
-        bool any = g->head_len && g->key < g->whole, goes_on = any && from >= g->base && from <= g->whole;
+        bool any = g->head_len && g->key < g->whole, goes_on = any && from >= g->base && from <= g->whole && from != g->cut;
         uint64_t start = goes_on ? from : g->key;
         size_t head = any && !goes_on ? g->head_len : 0, body = any ? (size_t)(g->whole - start) : 0;
         uint8_t *reply = malloc(16 + head + body);

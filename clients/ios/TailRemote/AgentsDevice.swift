@@ -138,12 +138,12 @@ final class DeviceStream: ObservableObject {
 
     private func show(_ data: [UInt8]) {
         var sets: [[UInt8]] = [], picture: [UInt8] = []
-        for unit in H264.units(data) {
+        for unit in AnnexB.units(data) {
             switch unit[0] & 31 {
             case 7: sets = [Array(unit)]
             case 8:
                 sets.append(Array(unit))
-                if let new = H264.format(sets) { format = new }
+                if let new = AnnexB.format(sets) { format = new }
             case 1, 5:
                 // The first part of a picture starts at its first block, which is a 1 bit.
                 if unit.count > 1, unit[unit.startIndex + 1] & 0x80 != 0 { enqueue(picture); picture = [] }
@@ -156,7 +156,7 @@ final class DeviceStream: ObservableObject {
     }
 
     private func enqueue(_ picture: [UInt8]) {
-        guard !picture.isEmpty, let format, let sample = H264.sample(picture, format) else { return }
+        guard !picture.isEmpty, let format, let sample = AnnexB.sample(picture, format) else { return }
         layer.enqueue(sample)
     }
 
@@ -221,7 +221,8 @@ final class DeviceStream: ObservableObject {
     }
 }
 
-private enum H264 {
+/// H.264 and H.265 as they come over the network, for the video hardware.
+enum AnnexB {
     /// The units between the start codes, without them.
     static func units(_ data: [UInt8]) -> [ArraySlice<UInt8>] {
         var found: [ArraySlice<UInt8>] = [], start: Int?, i = 0
@@ -243,14 +244,20 @@ private enum H264 {
         if end > start { found.append(data[start..<end]) }
     }
 
-    static func format(_ sets: [[UInt8]]) -> CMVideoFormatDescription? {
-        guard sets.count == 2 else { return nil }
+    /// The sets in the order of their types.
+    static func format(_ sets: [[UInt8]], h265: Bool = false) -> CMVideoFormatDescription? {
+        guard sets.count == (h265 ? 3 : 2) else { return nil }
+        let sizes = sets.map(\.count)
         var format: CMVideoFormatDescription?
-        sets[0].withUnsafeBufferPointer { first in
-            sets[1].withUnsafeBufferPointer { second in
-                _ = CMVideoFormatDescriptionCreateFromH264ParameterSets(
-                    allocator: nil, parameterSetCount: 2, parameterSetPointers: [first.baseAddress!, second.baseAddress!],
-                    parameterSetSizes: [first.count, second.count], nalUnitHeaderLength: 4, formatDescriptionOut: &format)
+        Array(sets.joined()).withUnsafeBufferPointer { all in
+            guard var next = all.baseAddress else { return }
+            let places = sizes.map { size in defer { next += size }; return next }
+            if h265 {
+                CMVideoFormatDescriptionCreateFromHEVCParameterSets(allocator: nil, parameterSetCount: 3, parameterSetPointers: places, parameterSetSizes: sizes,
+                                                                    nalUnitHeaderLength: 4, extensions: nil, formatDescriptionOut: &format)
+            } else {
+                CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: nil, parameterSetCount: 2, parameterSetPointers: places, parameterSetSizes: sizes,
+                                                                    nalUnitHeaderLength: 4, formatDescriptionOut: &format)
             }
         }
         return format
@@ -264,10 +271,14 @@ private enum H264 {
               CMBlockBufferReplaceDataBytes(with: picture, blockBuffer: block, offsetIntoDestination: 0, dataLength: size) == noErr,
               CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: 1, sampleTimingEntryCount: 0, sampleTimingArray: nil,
                                         sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample) == noErr, let sample else { return nil }
-        if let all = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary] {
-            all.first?[kCMSampleAttachmentKey_DisplayImmediately as NSString] = true
-        }
+        atOnce(sample)
         return sample
+    }
+
+    /// Shown when it arrives, not at a time.
+    static func atOnce(_ sample: CMSampleBuffer) {
+        let all = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary]
+        all?.first?[kCMSampleAttachmentKey_DisplayImmediately as NSString] = true
     }
 }
 

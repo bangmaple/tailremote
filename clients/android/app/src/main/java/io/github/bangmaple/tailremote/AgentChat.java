@@ -221,7 +221,7 @@ final class AgentChat {
             long[] from = {main(() -> before)};
             String next = main(() -> chain);
             // Long stretches of tool output hold no messages, so look a few pages further.
-            for (int i = 0; i < 5 && found.isEmpty() && ((first && i == 0) || from[0] > 0); i++) {
+            for (int i = 0; i < 25 && found.size() < 10 && ((first && i == 0) || from[0] > 0); i++) {
                 Map<String, String> query = query("before", first && i == 0 ? "0" : String.valueOf(from[0]));
                 if (!(first && i == 0) && !next.isEmpty()) query.put("chain", next);
                 JSONObject page = host.get(path + "/messages", query, 15000);

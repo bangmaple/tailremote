@@ -141,6 +141,7 @@ final class HostSettings extends FrameLayout {
         // The answer to a change does not hold everything, so read the whole state again.
         Runnable end = () -> {
             saving = false;
+            version++; // Also for a read that began while the change was on its way.
             drawn = null;
             draw();
             read();

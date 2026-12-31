@@ -5,7 +5,7 @@ struct Computer: Codable, Identifiable, Equatable {
     var address: URL
     var name: String
     var favorite = false
-    /// What this phone asks the page to use for this computer. A missing key means "as last used".
+    /// What this phone asks for for this computer. A missing key means "as last used".
     var prefs: [String: String]?
 
     var id: String { address.absoluteString }
@@ -28,17 +28,6 @@ extension Computer {
         parts?.query = nil
         parts?.fragment = nil
         return parts?.url ?? address
-    }
-
-    /// This computer's choices over the ones for all computers, as the object web/app.js reads.
-    var defaultsScript: String {
-        var all = GlobalPrefs.load().merging(prefs ?? [:]) { $1 }
-        for key in ["lang", "theme"] { all[key] = UserDefaults.standard.string(forKey: key).flatMap { $0.isEmpty ? nil : $0 } }
-        let values: [String: Any] = all.mapValues { value in
-            value == "true" ? true : value == "false" ? false : Int(value) ?? value as Any
-        }
-        guard !values.isEmpty, let data = try? JSONSerialization.data(withJSONObject: values) else { return "" }
-        return "window.tailremoteDefaults = \(String(decoding: data, as: UTF8.self));"
     }
 }
 
