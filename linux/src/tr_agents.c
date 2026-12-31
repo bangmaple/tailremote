@@ -476,6 +476,9 @@ void tr_agents_write_sessions(tr_jb_t *jb, const char *home) {
         }
         const char *status = "closed";
         for (int j = 0; j < live_count; ++j) if (!strcmp(live[j].id, s->id)) status = live[j].status;
+        bool terminal = strstr(terminals, s->id) != NULL;
+        /* Before it opens a conversation the agent may ask, for example whether to trust the folder. */
+        if (terminal && !strcmp(status, "closed")) status = "waiting";
         tr_jv_t *answer = strcmp(status, "closed") ? newest_answer(buf, len) : NULL;
         if (!last_value(buf, len, "custom-title", "customTitle", title, sizeof(title)) &&
             !last_value(buf, len, "ai-title", "aiTitle", title, sizeof(title)) && !first_prompt(fd, buf, title, 201)) {
@@ -490,7 +493,7 @@ void tr_agents_write_sessions(tr_jb_t *jb, const char *home) {
         tr_jb_kv_str(jb, "cwd", cwd);
         tr_jb_kv_int(jb, "updated", (int64_t)s->updated);
         tr_jb_kv_str(jb, "status", status);
-        tr_jb_kv_bool(jb, "terminal", strstr(terminals, s->id) != NULL);
+        tr_jb_kv_bool(jb, "terminal", terminal);
         write_model(jb, answer, catalog);
         tr_jb_obj_end(jb);
         tr_json_free(answer);
@@ -931,7 +934,7 @@ int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, cons
     if (fd < 0) return 404;
     uint64_t size = (uint64_t)st.st_size;
     live_t now;
-    const char *status = find_one(home, id, &now) ? now.status : "closed";
+    const char *status = find_one(home, id, &now) ? now.status : tr_agents_term_exists(id) ? "waiting" : "closed";
     tr_jb_obj_begin(jb);
     tr_jb_kv_uint(jb, "size", size);
     tr_jb_kv_str(jb, "status", status);

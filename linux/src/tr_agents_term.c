@@ -391,6 +391,18 @@ int tr_agents_term_input(const char *home, const char *id, const char *text) {
 /* A server of its own: a mirror is no terminal that can be listed, resumed or stopped. */
 #define MIRROR "tmux", "-u", "-L", "tailremote-mirror", "-f", "/dev/null"
 
+/* Takes out the addresses of links. The apps know colours only and would show them as text. */
+static void drop_links(char *screen) {
+    char *to = screen;
+    for (const char *p = screen; *p;) {
+        if (p[0] != '\x1b' || p[1] != ']') { *to++ = *p++; continue; }
+        p += strcspn(p + 1, "\a\x1b\n") + 1;
+        if (*p == '\a') ++p;
+        else if (p[0] == '\x1b' && p[1] == '\\') p += 2;
+    }
+    *to = '\0';
+}
+
 static bool take_screen(tr_jb_t *jb, const char *socket, char *t) {
     /* The dot tells a mirror that someone looks. */
     bool mirror = strcmp(socket, "tailremote") != 0;
@@ -403,6 +415,7 @@ static bool take_screen(tr_jb_t *jb, const char *socket, char *t) {
     bool ok = screen && run(where, size, sizeof(size)) && sscanf(size, "%d %d %d %d", &x, &y, &cols, &rows) == 4 &&
               run(capture, screen, SCREEN_MAX);
     if (ok) {
+        drop_links(screen);
         tr_jb_obj_begin(jb);
         tr_jb_kv_str(jb, "screen", screen);
         tr_jb_kv_int(jb, "x", x);
@@ -730,7 +743,10 @@ int tr_agents_term_working(tr_jb_t *jb, const char *home, const char *id) {
     static const char *const signs[] = {"·", "✢", "✳", "✶", "✻", "✽", "●", "*"};
     if (!tr_agents_valid_id(id)) return 400;
     const char *state;
-    if (!tr_agents_live(home, id, &state)) return 404;
+    if (!tr_agents_live(home, id, &state)) {
+        if (!tr_agents_term_exists(id)) return 404;
+        state = "waiting";
+    }
     char *screen = plain_screen(home, id);
     if (!screen) return 500;
     char line[300] = "", *menu = menu_of(screen);

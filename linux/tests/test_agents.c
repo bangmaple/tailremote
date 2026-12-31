@@ -581,7 +581,7 @@ static void test_question(void) {
 static void test_terminal(void) {
     assert(setenv("TMUX_TMPDIR", home, 1) == 0 && unsetenv("INVOCATION_ID") == 0 && unsetenv("TMUX") == 0);
     assert(mkdir(at("fake"), 0700) == 0);
-    put("fake/claude", "#!/bin/sh\necho \"args $*\"\necho \"profile ${CLAUDE_CONFIG_DIR#\"$HOME\"}\"\nexec cat\n");
+    put("fake/claude", "#!/bin/sh\necho \"args $*\"\necho \"profile ${CLAUDE_CONFIG_DIR#\"$HOME\"}\"\nprintf 'a \\033]8;;https://x.y/z\\033\\\\link\\033]8;;\\033\\\\ b\\n'\nexec cat\n");
     assert(chmod(at("fake/claude"), 0700) == 0);
     char path[600], id[37];
     snprintf(path, sizeof(path), "%s:/usr/bin:/bin", at("fake"));
@@ -626,6 +626,23 @@ static void test_terminal(void) {
     assert(strstr(tr_jv_str(tr_jv_get(v, "screen"), ""), "args --resume " B));
     assert(strstr(tr_jv_str(tr_jv_get(v, "screen"), ""), "profile " ) && strstr(tr_jv_str(tr_jv_get(v, "screen"), ""), "-work"));
     tr_json_free(v);
+    /* Not in its conversation yet: it may ask something first, so it is not closed. */
+    tr_jb_init(&jb, 256);
+    assert(tr_agents_term_screen(&jb, home, B) == 200);
+    v = take(&jb);
+    assert(strstr(field(v, "screen"), "a link b") && !strstr(field(v, "screen"), "x.y"));
+    tr_json_free(v);
+    v = messages(B, 0);
+    assert(!strcmp(field(v, "status"), "waiting"));
+    tr_json_free(v);
+    tr_jb_init(&jb, 256);
+    tr_agents_write_sessions(&jb, home);
+    v = take(&jb);
+    assert(!strcmp(field(session(v, B), "status"), "waiting"));
+    tr_json_free(v);
+    tr_jb_init(&jb, 256);
+    assert(tr_agents_term_working(&jb, home, B) == 200);
+    tr_json_free(take(&jb));
     assert(tr_agents_delete(home, B) == 409 && tr_agents_term_stop(B) == 200);
     char other[37];
     put("fake/codex", "#!/bin/sh\nexec cat\n");
