@@ -128,8 +128,8 @@ int tr_agents_term_start(const char *home, const char *path, const char *agent, 
     /* tmux expands "#(command)" in a start folder and splits its arguments at a final ";". */
     size_t len = cwd ? strlen(cwd) : 0;
     struct stat st;
-    if (!len || cwd[0] != '/' || strchr(cwd, '#') || cwd[len - 1] == ';' || stat(cwd, &st) || !S_ISDIR(st.st_mode))
-        return 400;
+    if (!len || cwd[0] != '/' || strchr(cwd, '#') || cwd[len - 1] == ';') return 400;
+    if (stat(cwd, &st) || !S_ISDIR(st.st_mode)) return 410;
     if (id) {
         snprintf(out, 37, "%s", id);
         if (tr_agents_term_exists(id)) return 200;

@@ -18,6 +18,7 @@
 #define PROMPT_WINDOW (256u << 10)
 #define PAGE_WINDOW (4u << 20)
 #define PAGE_MESSAGES 50
+#define MAX_PICTURES 200
 #define MAX_TEXT (16u << 10)
 #define ID_LEN 36
 #define MAX_AGENTS 32
@@ -563,7 +564,43 @@ static void append(char *out, size_t *used, const char *text) {
     *used += n;
 }
 
-static void write_message(tr_jb_t *jb, const tr_jv_t *v, uint64_t at, char *text) {
+/* A picture in the answer of a tool: which call it answers, the start of its record and its number there. */
+typedef struct { char call[64]; uint64_t at; int n; } picture_t;
+
+/* The n-th picture that tools gave back in this record, with the call it answers, or NULL. */
+static const tr_jv_t *picture_of(const tr_jv_t *v, int n, const char **call) {
+    const tr_jv_t *content = block_is(v, "user") ? content_of(v) : NULL;
+    for (size_t i = 0; tr_jv_is_arr(content) && i < tr_jv_len(content); ++i) {
+        const tr_jv_t *b = tr_jv_at(content, i), *parts = block_is(b, "tool_result") ? tr_jv_get(b, "content") : NULL;
+        for (size_t k = 0; tr_jv_is_arr(parts) && k < tr_jv_len(parts); ++k) {
+            const tr_jv_t *source = block_is(tr_jv_at(parts, k), "image") ? tr_jv_get(tr_jv_at(parts, k), "source") : NULL;
+            if (!block_is(source, "base64") || n--) continue;
+            if (call) *call = tr_jv_str(tr_jv_get(b, "tool_use_id"), "");
+            return source;
+        }
+    }
+    return NULL;
+}
+
+/* A document that this step opened or wrote and that a phone can show, or "". What it saw of a picture is in the answer. */
+static const char *document_of(const tr_jv_t *call) {
+    static const char *const kinds[] = {".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".rtf", ".html", ".htm"};
+    const char *path = tr_jv_str(tr_jv_get(tr_jv_get(call, "input"), "file_path"), ""), *kind = strrchr(path, '.');
+    for (size_t i = 0; path[0] == '/' && kind && i < sizeof(kinds) / sizeof(*kinds); ++i) if (!strcasecmp(kind, kinds[i])) return path;
+    return "";
+}
+
+/* Whether a step ran something on an Android emulator. */
+static bool uses_emulator(const tr_jv_t *v) {
+    const tr_jv_t *content = content_of(v);
+    for (size_t i = 0; tr_jv_is_arr(content) && i < tr_jv_len(content); ++i) {
+        const char *command = tr_jv_str(tr_jv_get(tr_jv_get(tr_jv_at(content, i), "input"), "command"), "");
+        if (strstr(command, "adb ") || strstr(command, "emulator")) return true;
+    }
+    return false;
+}
+
+static void write_message(tr_jb_t *jb, const tr_jv_t *v, uint64_t at, char *text, const picture_t *pictures, int count) {
     const tr_jv_t *content = content_of(v);
     size_t used = 0, blocks = tr_jv_is_arr(content) ? tr_jv_len(content) : 0;
     const char *kind = block_is(v, "system") ? tr_jv_str(tr_jv_get(v, "subtype"), "") : "";
@@ -593,6 +630,25 @@ static void write_message(tr_jb_t *jb, const tr_jv_t *v, uint64_t at, char *text
     for (size_t i = 0; i < blocks; ++i) {
         const tr_jv_t *b = tr_jv_at(content, i);
         if (block_is(b, "tool_use")) tr_jb_str(jb, tr_jv_str(tr_jv_get(b, "name"), ""));
+    }
+    tr_jb_arr_end(jb);
+    tr_jb_kv_arr_begin(jb, "documents");
+    for (size_t i = 0; i < blocks; ++i) {
+        const char *path = block_is(tr_jv_at(content, i), "tool_use") ? document_of(tr_jv_at(content, i)) : "";
+        if (path[0]) tr_jb_str(jb, path);
+    }
+    tr_jb_arr_end(jb);
+    tr_jb_kv_arr_begin(jb, "pictures");
+    for (size_t i = 0; i < blocks; ++i) {
+        const tr_jv_t *b = tr_jv_at(content, i);
+        /* Found from the newest to the oldest. */
+        for (int k = count - 1; k >= 0 && block_is(b, "tool_use"); --k) {
+            if (strcmp(pictures[k].call, tr_jv_str(tr_jv_get(b, "id"), ""))) continue;
+            tr_jb_obj_begin(jb);
+            tr_jb_kv_uint(jb, "at", pictures[k].at);
+            tr_jb_kv_int(jb, "n", pictures[k].n);
+            tr_jb_obj_end(jb);
+        }
     }
     tr_jb_arr_end(jb);
     tr_jb_kv_uint(jb, "at", at);
@@ -697,6 +753,52 @@ int tr_agents_write_subagents(tr_jb_t *jb, const char *home, const char *id) {
     return 200;
 }
 
+/* The record that starts here, or NULL: anything but the start of a record is not something this host gave out. */
+static tr_jv_t *read_record(int fd, uint64_t size, uint64_t start, char *buf) {
+    if (start >= size || (start && (read_at(fd, buf, 1, start - 1) != 1 || buf[0] != '\n'))) return NULL;
+    size_t len = read_at(fd, buf, PROMPT_WINDOW, start);
+    if (!memchr(buf, '\n', len) && len == PROMPT_WINDOW) len += read_at(fd, buf + len, PAGE_WINDOW - len, start + len);
+    const char *end = memchr(buf, '\n', len);
+    return tr_json_parse(buf, end ? (size_t)(end - buf) : len);
+}
+
+static unsigned char *decode_base64(const char *text, size_t *size) {
+    static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t len = strcspn(text, "="), used = 0;
+    unsigned char *out = malloc(len / 4 * 3 + 3);
+    uint32_t bits = 0;
+    for (size_t i = 0; out && i < len; ++i) {
+        const char *digit = memchr(digits, text[i], 64);
+        if (!digit) { free(out); return NULL; }
+        bits = bits << 6 | (uint32_t)(digit - digits);
+        if (i % 4) out[used++] = (unsigned char)(bits >> (6 - 2 * (i % 4)));
+    }
+    *size = used;
+    return out;
+}
+
+int tr_agents_read_picture(const char *home, const char *id, const char *agent, uint64_t at, int n, unsigned char **data, size_t *size,
+                           const char **type) {
+    static const char *const types[] = {"image/png", "image/jpeg", "image/webp", "image/gif"};
+    if (!tr_agents_valid_id(id) || !valid_agent(agent) || n < 0) return 400;
+    struct stat st;
+    int fd = open_messages(home, id, agent, &st);
+    if (fd < 0) return 404;
+    char *buf = malloc(PAGE_WINDOW);
+    tr_jv_t *v = buf ? read_record(fd, (uint64_t)st.st_size, at, buf) : NULL;
+    const tr_jv_t *source = picture_of(v, n, NULL);
+    *data = NULL;
+    for (size_t i = 0; source && i < sizeof(types) / sizeof(*types); ++i) {
+        if (strcmp(tr_jv_str(tr_jv_get(source, "media_type"), ""), types[i])) continue;
+        *type = types[i];
+        *data = decode_base64(tr_jv_str(tr_jv_get(source, "data"), ""), size);
+    }
+    tr_json_free(v);
+    free(buf);
+    close(fd);
+    return *data ? 200 : 404;
+}
+
 int tr_agents_write_tools(tr_jb_t *jb, const char *home, const char *id, const char *agent, const char *at) {
     if (!tr_agents_valid_id(id) || !valid_agent(agent) || !at[0] || strspn(at, "0123456789,") != strlen(at)) return 400;
     struct stat st;
@@ -711,13 +813,10 @@ int tr_agents_write_tools(tr_jb_t *jb, const char *home, const char *id, const c
         uint64_t start = strtoull(at, &next, 10);
         bool number = next != at;
         at = *next == ',' ? next + 1 : next;
-        /* Only the start of a record, and each one once: anything else is not something this host gave out. */
-        if (!number || start < after || start >= (uint64_t)st.st_size || (start && (read_at(fd, buf, 1, start - 1) != 1 || buf[0] != '\n'))) continue;
+        /* Each one once. */
+        if (!number || start < after) continue;
         after = start + 1;
-        size_t len = read_at(fd, buf, PROMPT_WINDOW, start);
-        if (!memchr(buf, '\n', len) && len == PROMPT_WINDOW) len += read_at(fd, buf + len, PAGE_WINDOW - len, start + len);
-        const char *end = memchr(buf, '\n', len);
-        tr_jv_t *v = tr_json_parse(buf, end ? (size_t)(end - buf) : len);
+        tr_jv_t *v = read_record(fd, (uint64_t)st.st_size, start, buf);
         const tr_jv_t *content = is_message(v, agent[0]) ? content_of(v) : NULL;
         for (size_t k = 0; tr_jv_is_arr(content) && k < tr_jv_len(content); ++k) {
             const tr_jv_t *b = tr_jv_at(content, k);
@@ -847,9 +946,10 @@ int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, cons
     char *buf = malloc(PAGE_WINDOW), *text = malloc(MAX_TEXT);
     tr_jv_t *found[PAGE_MESSAGES];
     uint64_t at[PAGE_MESSAGES];
-    int n = 0;
+    picture_t pictures[MAX_PICTURES];
+    int n = 0, shown = 0;
     char want[ID_LEN + 2];
-    bool checked = false;
+    bool checked = false, emulator = false;
     /* An older page goes on with the chain of the newer one. */
     snprintf(want, sizeof(want), "%s", agent[0] || (before && !chain[0]) ? "-" : chain);
     uint64_t limit = before && before < size ? before : size;
@@ -871,6 +971,15 @@ int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, cons
             at[n] = base + start;
             found[n++] = v;
         } else {
+            int count = 0;
+            const char *call;
+            if (!gone && tr_jv_bool(tr_jv_get(v, "isSidechain"), false) == (agent[0] != 0)) while (count < MAX_PICTURES - shown && picture_of(v, count, NULL)) ++count;
+            while (count-- > 0) {
+                picture_of(v, count, &call);
+                snprintf(pictures[shown].call, sizeof(pictures[shown].call), "%s", call);
+                pictures[shown].at = base + start;
+                pictures[shown++].n = count;
+            }
             tr_json_free(v);
         }
         end = start;
@@ -878,10 +987,12 @@ int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, cons
     tr_jb_kv_arr_begin(jb, "messages");
     while (n > 0) {
         --n;
-        write_message(jb, found[n], at[n], text);
+        emulator |= uses_emulator(found[n]);
+        write_message(jb, found[n], at[n], text, pictures, shown);
         tr_json_free(found[n]);
     }
     tr_jb_arr_end(jb);
+    if (!before && emulator) tr_jb_kv_bool(jb, "emulator", true);
     if (!before) {
         tr_jv_t *answer = newest_answer(buf, len), *catalog = answer ? read_catalog(home) : NULL;
         write_model(jb, answer, catalog);

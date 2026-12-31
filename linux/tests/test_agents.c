@@ -2,6 +2,11 @@
 #include "tr_agents.h"
 
 #include <assert.h>
+#include <sys/socket.h>
+#include <stdint.h>
+#include <pthread.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <pty.h>
@@ -224,6 +229,162 @@ static tr_jv_t *tools(const char *agent, const char *from) {
     return take(&jb);
 }
 
+/* What the tools of a step looked at: pictures out of their answers and documents by path. */
+static void test_shown(void) {
+    static const char call[] = "{\"type\":\"assistant\",\"message\":{\"content\":["
+        "{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Read\",\"input\":{\"file_path\":\"/a/b.png\"}},"
+        "{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"Read\",\"input\":{\"file_path\":\"/a/b.PDF\"}},"
+        "{\"type\":\"tool_use\",\"id\":\"t3\",\"name\":\"Read\",\"input\":{\"file_path\":\"b.pdf\"}}]}}\n";
+    char text[2048];
+    snprintf(text, sizeof(text), "%s"
+             "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":["
+             "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"aGVsbG8=\"}},"
+             "{\"type\":\"text\",\"text\":\"x\"},"
+             "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/svg+xml\",\"data\":\"aGVs\"}},"
+             "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"a-Vs\"}}]}]}}\n", call);
+    put(".claude/projects/p/" D ".jsonl", text);
+    tr_jv_t *v = messages(D, 0);
+    const tr_jv_t *list = tr_jv_get(v, "messages"), *step = tr_jv_at(list, 0), *pictures = tr_jv_get(step, "pictures");
+    assert(tr_jv_len(list) == 1 && tr_jv_len(pictures) == 3 && tr_jv_len(tr_jv_get(step, "documents")) == 1);
+    assert(!strcmp(tr_jv_str(tr_jv_at(tr_jv_get(step, "documents"), 0), ""), "/a/b.PDF"));
+    for (int i = 0; i < 3; ++i) assert(tr_jv_i64(tr_jv_get(tr_jv_at(pictures, (size_t)i), "n"), -1) == i);
+    uint64_t place = (uint64_t)tr_jv_i64(tr_jv_get(tr_jv_at(pictures, 0), "at"), 0);
+    tr_json_free(v);
+    assert(place == sizeof(call) - 1);
+    unsigned char *data = NULL;
+    size_t size = 0;
+    const char *type = "";
+    assert(tr_agents_read_picture(home, D, "", place, 0, &data, &size, &type) == 200);
+    assert(size == 5 && !memcmp(data, "hello", 5) && !strcmp(type, "image/png"));
+    free(data);
+    /* A kind that can hold a script, broken data, one too many, no picture there, the middle of a record, past the end. */
+    assert(tr_agents_read_picture(home, D, "", place, 1, &data, &size, &type) == 404);
+    assert(tr_agents_read_picture(home, D, "", place, 2, &data, &size, &type) == 404);
+    assert(tr_agents_read_picture(home, D, "", place, 3, &data, &size, &type) == 404);
+    assert(tr_agents_read_picture(home, D, "", 0, 0, &data, &size, &type) == 404);
+    assert(tr_agents_read_picture(home, D, "", place + 1, 0, &data, &size, &type) == 404);
+    assert(tr_agents_read_picture(home, D, "", UINT64_MAX, 0, &data, &size, &type) == 404);
+    assert(tr_agents_read_picture(home, "../x", "", 0, 0, &data, &size, &type) == 400);
+    assert(unlink(at(".claude/projects/p/" D ".jsonl")) == 0);
+}
+
+/* A stand-in for the adb server with a plugged in phone, an emulator and its screen recorder. */
+static int adb_got[2], adb_more[2];
+
+static void *adb_client(void *arg) {
+    int fd = (int)(intptr_t)arg;
+    char size[5] = "", request[256] = "";
+    bool broken = false; /* an emulator without a picture */
+    while (recv(fd, size, 4, MSG_WAITALL) == 4) {
+        size_t len = strtoul(size, NULL, 16);
+        assert(len < sizeof(request) && recv(fd, request, len, MSG_WAITALL) == (ssize_t)len);
+        request[len] = '\0';
+        assert(write(fd, "OKAY", 4) == 4);
+        if (strncmp(request, "host:transport:", 15)) break;
+        broken = !strcmp(request + 15, "emulator-5556");
+        assert(broken || !strcmp(request + 15, "emulator-5554"));
+    }
+    char buf[512];
+    ssize_t n;
+    if (!strcmp(request, "host:devices")) dprintf(fd, "0046PHONE1\tdevice\nemulator-5554\tdevice\nemulator-5556\toffline\nemulator-1;x\tdevice\n");
+    else if (strstr(request, "avd_name")) dprintf(fd, "Pixel_9\n");
+    else if (strstr(request, "cur=")) dprintf(fd, "cur=1080x2400\n");
+    else if (broken) dprintf(fd, "error\n");
+    else if (strstr(request, "exec:screenrecord")) {
+        assert(strstr(request, "--size 720x1600 "));
+        assert(write(fd, "\0\0\0\1\x67S\0\0\0\1\x68P\0\0\0\1\x65KEY", 20) == 20);
+        while ((n = read(adb_more[0], buf, sizeof(buf))) > 0) if (write(fd, buf, (size_t)n) != n) break;
+    } else if (!strcmp(request, "exec:sh")) while ((n = read(fd, buf, sizeof(buf))) > 0) assert(write(adb_got[1], buf, (size_t)n) == n);
+    close(fd);
+    return NULL;
+}
+
+static void *adb_server(void *arg) {
+    pthread_t t;
+    for (int fd; (fd = accept((int)(intptr_t)arg, NULL, NULL)) >= 0;) if (!pthread_create(&t, NULL, adb_client, (void *)(intptr_t)fd)) pthread_detach(t);
+    return NULL;
+}
+
+static uint64_t video(uint64_t from, const char *want, size_t len, bool over) {
+    uint8_t *data;
+    size_t size = 0;
+    uint64_t next = 0;
+    for (int i = 0; i < 20 && size <= 16; ++i) assert(tr_agents_read_video("emulator-5554", from, 200, &data, &size) == 200 && (size > 16 || (free(data), 1)));
+    for (int i = 7; i >= 0; --i) next = next << 8 | data[i];
+    assert(size == 16 + len && !memcmp(data + 16, want, len) && data[12] == over);
+    assert((data[8] | data[9] << 8) == 1080 && (data[10] | data[11] << 8) == 2400);
+    free(data);
+    return next;
+}
+
+static int device_input(const char *id, const char *json) {
+    tr_jv_t *body = tr_json_parse(json, strlen(json));
+    int status = tr_agents_device_input(id, body);
+    tr_json_free(body);
+    return status;
+}
+
+static void test_device(void) {
+    struct sockaddr_in at_port = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t len = sizeof(at_port);
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    char text[1024];
+    pthread_t t;
+    assert(!pipe(adb_got) && !pipe(adb_more) && !bind(fd, (struct sockaddr *)&at_port, len) && !listen(fd, 8) && !getsockname(fd, (struct sockaddr *)&at_port, &len));
+    snprintf(text, sizeof(text), "%d", ntohs(at_port.sin_port));
+    setenv("ANDROID_ADB_SERVER_PORT", text, 1);
+    assert(!pthread_create(&t, NULL, adb_server, (void *)(intptr_t)fd));
+
+    tr_jb_t jb;
+    tr_jb_init(&jb, 256);
+    tr_agents_write_devices(&jb);
+    tr_jv_t *v = take(&jb);
+    const tr_jv_t *list = tr_jv_get(v, "devices");
+    assert(tr_jv_len(list) == 1 && !strcmp(field(tr_jv_at(list, 0), "id"), "emulator-5554") && !strcmp(field(tr_jv_at(list, 0), "name"), "Pixel 9"));
+    tr_json_free(v);
+
+    static const char start[] = "\0\0\0\1\x67S\0\0\0\1\x68P\0\0\0\1\x65KEY", next[] = "\0\0\0\1\x41TWO", key[] = "\0\0\0\1\x65NEW";
+    assert(device_input("emulator-5554", "{\"key\":\"back\"}") == 409);
+    uint64_t place = video(0, start, 20, true);
+    assert(write(adb_more[1], next, 8) == 8);
+    uint64_t second = video(place, next, 8, false);
+    assert(second == place + 8);
+    /* Who comes later starts at the newest whole picture, with what the decoder needs. */
+    assert(write(adb_more[1], key, 8) == 8);
+    video(second, key, 8, false);
+    memcpy(text, start, 12);
+    memcpy(text + 12, key, 8);
+    video(0, text, 20, true);
+    uint8_t *data;
+    size_t size;
+    assert(tr_agents_read_video("PHONE1", 0, 0, &data, &size) == 400);
+    /* A second one goes its own way. Without a picture it does not answer at once, and in the end not at all. */
+    int looks = 0, status;
+    while ((status = tr_agents_read_video("emulator-5556", 0, 200, &data, &size)) == 200 && ++looks < 20) {
+        assert(size == 16);
+        free(data);
+    }
+    assert(status == 404 && looks > 2);
+
+    assert(device_input("emulator-5554", "{\"touch\":[[0,0,0],[1,5000,5000],[2,10000,10000]]}") == 200);
+    assert(device_input("emulator-5554", "{\"key\":\"home\"}") == 200);
+    assert(device_input("emulator-5554", "{\"text\":\"it's $(x) `y` %s\"}") == 200);
+    static const char want[] = "cmd input motionevent DOWN 0 0\ncmd input motionevent MOVE 539 1199\ncmd input motionevent UP 1079 2399\n"
+                               "cmd input keyevent 3\ncmd input text 'it'\\''s%s$(x)%s`y`%s%s'\n";
+    size_t got = 0;
+    while (got < sizeof(want) - 1) {
+        ssize_t n = read(adb_got[0], text + got, sizeof(want) - 1 - got);
+        assert(n > 0);
+        got += (size_t)n;
+    }
+    assert(!memcmp(text, want, got));
+    const char *const bad[] = {"{}", "{\"key\":\"4; reboot\"}", "{\"touch\":[[3,0,0]]}", "{\"touch\":[[0,-1,0]]}", "{\"touch\":[[0,0,10001]]}", "{\"touch\":[\"x\"]}",
+                               "{\"text\":\"a\\nreboot\"}", "{\"text\":\"\u1ea1\"}"};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); ++i) assert(device_input("emulator-5554", bad[i]) == 400);
+    assert(device_input("PHONE1", "{\"key\":\"home\"}") == 400);
+    unsetenv("ANDROID_ADB_SERVER_PORT");
+}
+
 /* The commands behind "Used Bash", the model line, and the agents a running conversation started. */
 static void test_details(void) {
     static const char first[] = "{\"type\":\"user\",\"message\":{\"content\":\"go\"}}\n";
@@ -428,6 +589,7 @@ static void test_terminal(void) {
     assert(tr_agents_term_start(home, path, "claude", ".claude", "x", home, id) == 400);
     assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, "relative", id) == 400);
     assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, "/tmp/#(id)", id) == 400);
+    assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, "/no/such/folder", id) == 410);
     assert(tr_agents_term_start(home, path, "claude", ".claude", NULL, home, id) == 200 && tr_agents_valid_id(id));
     assert(tr_agents_term_exists(id));
     assert(tr_agents_term_resize(id, 120, 40) == 200 && tr_agents_term_resize(id, 1, 1) == 400);
@@ -703,6 +865,8 @@ int main(int argc, char **argv) {
     assert(tr_jv_i64(tr_jv_get(m, "at"), -1) == 0 && !tr_jv_get(v, "model"));
     tr_json_free(v);
     test_details();
+    test_shown();
+    test_device();
 
     assert(symlink("/etc/passwd", at(".claude/projects/p/" L ".jsonl")) == 0);
     assert(status_of(L) == 404 && status_of("../../x") == 400);

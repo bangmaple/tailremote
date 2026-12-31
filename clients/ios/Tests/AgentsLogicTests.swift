@@ -11,8 +11,15 @@ enum AIWatch { static func localized(_ key: String) -> String { key } }
     static func messages(_ json: String) -> [AgentMessage] { try! JSONDecoder().decode([AgentMessage].self, from: Data(json.utf8)) }
 
     static func main() {
-        rewind(); markdown(); previews(); commands(); sessions(); terminal()
+        rewind(); pictures(); markdown(); previews(); commands(); sessions(); terminal()
         print(failed == 0 ? "OK" : "\(failed) failed"); exit(failed == 0 ? 0 : 1)
+    }
+
+    static func pictures() {
+        let rows = AgentRules.rows(messages(#"[{"role":"assistant","text":"","tools":["Read"],"at":1,"documents":["/a.pdf"],"pictures":[]},{"role":"assistant","text":"","tools":["Read"],"at":2,"pictures":[{"at":3,"n":0}]},{"role":"assistant","text":"done","at":4}]"#))
+        equal(rows.count, 2, "steps without text join")
+        equal(rows[0].message.documents ?? [], ["/a.pdf"], "documents of joined steps")
+        equal(rows[0].message.pictures ?? [], [AgentPicture(at: 3, n: 0)], "pictures of joined steps")
     }
 
     static func rewind() {
@@ -71,6 +78,10 @@ enum AIWatch { static func localized(_ key: String) -> String { key } }
         let list = AgentRules.clean(try! JSONDecoder().decode([AgentSession].self, from: Data(json.utf8)))
         equal(list.map(\.id), [b, a], "ids and agents that must not go into request paths")
         equal(AgentRules.groups(list, now: now).map { "\($0.label) \($0.sessions.count)" }, ["Running 1", "Older 1"], "groups")
+        // Claude Code asks whether it may trust a folder before the conversation counts as running.
+        let asking = session(a, "closed", 3).replacingOccurrences(of: #""terminal":false"#, with: #""terminal":true"#)
+        equal(try! JSONDecoder().decode(AgentSession.self, from: Data(asking.utf8)).running, true, "a terminal of ours runs")
+        equal(list.first?.running, false, "closed")
     }
 
     static func terminal() {

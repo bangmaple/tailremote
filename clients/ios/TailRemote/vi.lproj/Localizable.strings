@@ -179,8 +179,13 @@
 "Working" = "Đang làm";
 "Writing what you say" = "Đang ghi lời bạn nói";
 "Yesterday" = "Hôm qua";
+"Picture" = "Hình ảnh";
 "Tap to load" = "Chạm để tải";
 "Size of the agents screen" = "Cỡ màn hình agent";
 "Back to normal size" = "Về lại cỡ thường";
 "Smaller" = "Nhỏ hơn";
 "Larger" = "Lớn hơn";
+"Emulator %@" = "Máy ảo %@";
+"Home" = "Màn hình chính";
+"Recent apps" = "Ứng dụng gần đây";
+"Back" = "Quay lại";

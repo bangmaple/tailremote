@@ -198,6 +198,9 @@ final class AgentChat: ObservableObject {
     /// What the agent's screen says.
     @Published private(set) var work: AgentScreen?
     @Published private(set) var agents: [Subagent] = []
+    /// The running emulators, while the agent works with one.
+    @Published private(set) var devices: [AgentDevice] = []
+    private var usesEmulator = false
     @Published private(set) var model: String?
     @Published private(set) var effort: String?
     @Published private(set) var context: Int?
@@ -243,11 +246,19 @@ final class AgentChat: ObservableObject {
         while !Task.isCancelled {
             if size == 0 && messages.isEmpty { await load(first: true) } else { await follow() }
             if subagent == nil {
-                if Date().timeIntervalSince(agentsAt) >= 3 { await findAgents() }
+                if Date().timeIntervalSince(agentsAt) >= 3 { await findAgents(); await findDevices() }
                 await look()
             }
             drawWaiting()
             try? await Task.sleep(nanoseconds: size == 0 || status == "closed" ? 3_000_000_000 : 500_000_000)
+        }
+    }
+
+    /// Loads a file of the computer, or a picture that a tool gave the agent. Nil when it is larger than the limit.
+    func file(_ item: PreviewItem, limit: Int64) async throws -> Data? {
+        switch item {
+        case .file(let path): return try await list.host.file(path, limit: limit)
+        case .picture(let picture): return try await list.host.bytes(path + "/picture", who.merging(["at": "\(picture.at)", "n": "\(picture.n)"]) { $1 })
         }
     }
 
@@ -309,7 +320,9 @@ final class AgentChat: ObservableObject {
     }
 
     private func add(_ new: [AgentMessage]) {
-        messages = (messages + new.filter { !messages.contains($0) }).enumerated()
+        // A step comes again when its tool has given a picture.
+        let places = Set(new.compactMap(\.at))
+        messages = (messages.filter { !places.contains($0.at ?? -1) } + new).enumerated()
             .sorted { ($0.element.at ?? 0, $0.offset) < ($1.element.at ?? 0, $1.offset) }.map(\.element)
         draw()
     }
@@ -327,6 +340,7 @@ final class AgentChat: ObservableObject {
         effort = changed.effort ?? page.effort
         context = page.context
         window = page.window
+        usesEmulator = page.emulator == true
         queued = page.queue ?? []
         since = AgentRules.turnStart(clean)
         retry = page.messages?.last.flatMap { $0.role == "retry" ? $0 : nil }
@@ -380,6 +394,16 @@ final class AgentChat: ObservableObject {
             found = reply.agents.filter { $0.id.range(of: #"^[\w-]{1,64}$"#, options: .regularExpression) != nil }.sorted { $0.id < $1.id }
         }
         if found != agents { agents = found }
+    }
+
+    private func findDevices() async {
+        struct Reply: Decodable { let devices: [AgentDevice] }
+        var found: [AgentDevice] = []
+        if usesEmulator && status != "closed" {
+            guard let reply: Reply = try? await host.get("/api/agents/devices") else { return }
+            found = reply.devices
+        }
+        if found != devices { devices = found }
     }
 
     /// Reads the agent's words, and its question, from its screen.

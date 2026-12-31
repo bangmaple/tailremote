@@ -22,6 +22,9 @@ void tr_agents_write_sessions(tr_jb_t *jb, const char *home);
  * Returns 200, 400 or 404. */
 int tr_agents_write_messages(tr_jb_t *jb, const char *home, const char *id, const char *agent, uint64_t before, uint64_t seen,
                              const char *chain);
+/* The n-th picture that a tool gave back in the record that starts at "at". The caller frees data. */
+int tr_agents_read_picture(const char *home, const char *id, const char *agent, uint64_t at, int n, unsigned char **data, size_t *size,
+                           const char **type);
 /* The tool calls of the messages whose "at" are in the comma separated list: {"tools":[{"name","text","cut"}]}. */
 int tr_agents_write_tools(tr_jb_t *jb, const char *home, const char *id, const char *agent, const char *at);
 /* The subagents that work now: {"agents":[{"id","title","model","effort","context","window"}]}. */
@@ -96,3 +99,11 @@ int tr_agents_ask(const char *home);
 bool tr_agents_write_asks(tr_jb_t *jb, const char *seen);
 /* {"allow":bool,"answers":{question: label}}. Returns 200, 400, 404, 409 (answered already) or 500. */
 int tr_agents_answer(const char *id, const tr_jv_t *body);
+/* The running Android emulators. */
+void tr_agents_write_devices(tr_jb_t *jb);
+/* The H.264 video of an emulator's screen from a position on, after waiting for something new. The caller frees out:
+ * the next position (8 bytes), width and height (2 each), 1 when it starts over (4), then whole pictures. */
+int tr_agents_read_video(const char *id, uint64_t from, int wait_ms, uint8_t **out, size_t *size);
+/* {touch: [[0 down, 1 move or 2 up, x, y], ...]} with 0 to 10000 across the screen, {key} or {text}. */
+int tr_agents_device_input(const char *id, const tr_jv_t *body);
+

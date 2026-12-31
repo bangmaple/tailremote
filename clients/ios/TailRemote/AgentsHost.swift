@@ -37,6 +37,8 @@ final class AgentsHost {
         try await call(path, wait: wait, body: JSONSerialization.data(withJSONObject: body), type: "application/json")
     }
 
+    func bytes(_ path: String, _ query: [String: String]) async throws -> Data { try await call(path, query, wait: 60) }
+
     func decode<T: Decodable>(_ data: Data) throws -> T {
         do { return try JSONDecoder().decode(T.self, from: data) } catch {
             throw HostProblem(status: 200, text: AIWatch.localized("The computer sent an answer this app does not know."))

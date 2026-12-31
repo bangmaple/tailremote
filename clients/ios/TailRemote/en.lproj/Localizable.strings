@@ -179,8 +179,13 @@
 "Working" = "Working";
 "Writing what you say" = "Writing what you say";
 "Yesterday" = "Yesterday";
+"Picture" = "Picture";
 "Tap to load" = "Tap to load";
 "Size of the agents screen" = "Size of the agents screen";
 "Back to normal size" = "Back to 100%%";
 "Smaller" = "Smaller";
 "Larger" = "Larger";
+"Emulator %@" = "Emulator %@";
+"Home" = "Home";
+"Recent apps" = "Recent apps";
+"Back" = "Back";

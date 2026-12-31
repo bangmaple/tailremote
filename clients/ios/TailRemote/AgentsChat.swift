@@ -131,6 +131,7 @@ struct Transcript: View {
                             .frame(maxWidth: .infinity).padding(.top, 48)
                     }
                     ForEach(chat.rows) { row in RowView(row: row, chat: chat, sheet: $sheet).id(row.id) }
+                    ForEach(chat.devices) { DeviceCard(host: chat.host, device: $0) }
                     WorkView(chat: chat, sheet: $sheet)
                     Color.clear.frame(height: 1).id("end").whenNear(within: 40) { atEnd = $0 }
                 }
@@ -228,8 +229,8 @@ private struct RowView: View {
             VStack(alignment: .leading, spacing: 10) {
                 if let text = message.text, !text.isEmpty {
                     if message.error == true { Text(text).foregroundStyle(.red).textSelection(.enabled) } else { RichText(text: text).equatable() }
-                    Previews(chat: chat, row: row)
                 }
+                Previews(chat: chat, row: row)
                 if !row.tools.isEmpty { ToolsView(row: row, chat: chat) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

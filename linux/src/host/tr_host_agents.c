@@ -47,6 +47,39 @@ static int read_asks(tr_host_t *host, tailhttp_conn_t *conn, tr_jb_t *jb, const 
     return 200;
 }
 
+/* <id>/video: the screen of an emulator. <id>/input: touches, keys and text for it. */
+static int use_device(tr_host_t *host, tailhttp_conn_t *conn, tr_jb_t *jb, const tailhttp_req_t *req, const char *path) {
+    const char *slash = strchr(path, '/');
+    char id[32] = "";
+    if (!slash || (size_t)(slash - path) >= sizeof(id)) return 404;
+    memcpy(id, path, (size_t)(slash - path));
+    if (!strcmp(req->method, "POST")) {
+        if (strcmp(slash, "/input")) return 404;
+        if (tr_host_off(host, TR_OFF_INPUT)) return 403;
+        tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
+        int status = tr_agents_device_input(id, body);
+        tr_json_free(body);
+        tr_jb_obj_begin(jb);
+        tr_jb_obj_end(jb);
+        return status;
+    }
+    char from[24] = "";
+    tailhttp_query_param(req, "from", from, sizeof(from));
+    if (strcmp(slash, "/video") || strspn(from, "0123456789") != strlen(from)) return 404;
+    uint8_t *data = NULL;
+    size_t size = 0;
+    int status = 200;
+    /* A stopping host waits for its open requests. */
+    for (int left = 20; status == 200 && left > 0 && size <= 16; --left) {
+        free(data);
+        status = tr_agents_read_video(id, strtoull(from, NULL, 10), 500, &data, &size);
+        if (atomic_load(&host->update_stop) || !atomic_load(&host->server_agents) || tailhttp_closed(conn, 0)) break;
+    }
+    if (status == 200) tailhttp_send_bytes(conn, 200, "application/octet-stream", data, size, "Cache-Control: no-store\r\n");
+    free(data);
+    return status;
+}
+
 static int answer_ask(const tailhttp_req_t *req, tr_jb_t *jb, const char *id) {
     tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
     int status = tr_agents_answer(id, body);
@@ -151,7 +184,7 @@ bool tr_host_is_agent_file(const char *path) {
 /* Conversations can hold secrets and a terminal can run any command, so these routes are off by default.
  * Like every switch, a tailnet viewer can turn them on. */
 void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req, const char *cors) {
-    static const char sessions[] = "/api/agents/sessions/", ask[] = "/api/agents/asks/";
+    static const char sessions[] = "/api/agents/sessions/", ask[] = "/api/agents/asks/", device_path[] = "/api/agents/devices/";
     char headers[1300];
     snprintf(headers, sizeof(headers), "Cache-Control: no-store\r\n%s", cors);
     if (!tailhttp_header(req, "X-TailRemote")) {
@@ -189,6 +222,15 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
     snprintf(search, sizeof(search), "%s/.local/bin:%s", home, path ? path : "");
     if (post && !strncmp(req->path, ask, sizeof(ask) - 1)) {
         status = answer_ask(req, &jb, req->path + sizeof(ask) - 1);
+    } else if (!strncmp(req->path, device_path, sizeof(device_path) - 1)) {
+        status = use_device(host, conn, &jb, req, req->path + sizeof(device_path) - 1);
+        if (status == 200 && !post) {
+            tr_jb_free(&jb);
+            return;
+        }
+    } else if (!post && !strcmp(req->path, "/api/agents/devices")) {
+        tr_agents_write_devices(&jb);
+        status = 200;
     } else if (!post && !strcmp(req->path, "/api/agents/asks")) {
         status = read_asks(host, conn, &jb, req);
     } else if (file) {
@@ -218,6 +260,21 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
             char at[1024] = "";
             tailhttp_query_param(req, "at", at, sizeof(at));
             status = tr_agents_write_tools(&jb, home, name, agent, at);
+        } else if (slash && !strcmp(slash, "/picture")) {
+            char at[24] = "", n[4] = "";
+            tailhttp_query_param(req, "at", at, sizeof(at));
+            tailhttp_query_param(req, "n", n, sizeof(n));
+            unsigned char *data = NULL;
+            size_t size = 0;
+            const char *type = "";
+            status = at[0] && strspn(at, "0123456789") == strlen(at) && strspn(n, "0123456789") == strlen(n)
+                         ? tr_agents_read_picture(home, name, agent, strtoull(at, NULL, 10), atoi(n), &data, &size, &type) : 400;
+            if (status == 200) {
+                tr_jb_free(&jb);
+                tailhttp_send_bytes(conn, 200, type, data, size, "Cache-Control: private, no-store\r\nX-Content-Type-Options: nosniff\r\n");
+                free(data);
+                return;
+            }
         } else if (slash && !strcmp(slash, "/agents")) {
             status = tr_agents_write_subagents(&jb, home, name);
         } else if (slash && !strcmp(slash, "/choices")) {
@@ -234,7 +291,13 @@ void tr_host_handle_agents(tr_host_t *host, tailhttp_conn_t *conn, const tailhtt
     }
     tr_jb_free(&jb);
     send_problem(conn, status,
-                        status == 403   ? "Chat works with Claude only. Type in the terminal."
+                        !strncmp(req->path, device_path, sizeof(device_path) - 1)
+                        ? (status == 403   ? "Keyboard and mouse are turned off on this computer."
+                           : status == 409 ? "Another emulator is being watched, or this one has no picture yet."
+                           : status == 400 ? "Invalid request."
+                                           : "This emulator cannot be reached.")
+                        : status == 403 ? "Chat works with Claude only. Type in the terminal."
+                        : status == 410 ? "The folder of this conversation no longer exists, so the agent cannot start in it."
                         : status == 400   ? (strstr(req->path, "/rename") ? "A title needs 1 to 200 characters on one line."
                                              : strstr(req->path, "/message") ? "A message cannot start with ! or /. Type that in the terminal."
                                              : strstr(req->path, "/command") ? "A command is one line that starts with /."

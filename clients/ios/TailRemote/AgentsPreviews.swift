@@ -2,8 +2,23 @@ import LinkPresentation
 import QuickLook
 import QuickLookThumbnailing
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// The files and web pages a message names, shown below it.
+/// Something to look at: a file by its path, or a picture that a tool gave the agent.
+enum PreviewItem: Hashable {
+    case file(String)
+    case picture(AgentPicture)
+
+    var name: String {
+        switch self {
+        case .file(let path): return (path as NSString).lastPathComponent
+        case .picture: return AIWatch.localized("Picture")
+        }
+    }
+    var isImage: Bool { if case .file(let path) = self { return AgentRules.isImage(path) } else { return true } }
+}
+
+/// The files and web pages a message names, and what its tools looked at, shown below it.
 struct Previews: View {
     let chat: AgentChat
     let row: ChatRow
@@ -14,7 +29,9 @@ struct Previews: View {
 
     var body: some View {
         let text = row.message.text ?? ""
-        let files = sent + AgentRules.files(text, in: chat.session?.cwd ?? "").filter { !sent.contains($0) }.prefix(8)
+        let named = sent + AgentRules.files(text, in: chat.session?.cwd ?? "").filter { !sent.contains($0) }.prefix(8)
+        let opened = (row.message.documents ?? []).reduce(into: [String]()) { if !named.contains($1) && !$0.contains($1) { $0.append($1) } }
+        let files = (named + opened.suffix(8)).map(PreviewItem.file) + (row.message.pictures ?? []).suffix(20).map(PreviewItem.picture)
         let links = AgentRules.links(text).prefix(3)
         if !files.isEmpty || !links.isEmpty {
             VStack(alignment: row.message.role == "user" ? .trailing : .leading, spacing: 8) {
@@ -29,14 +46,14 @@ struct Previews: View {
         }
     }
 
-    private func card(_ path: String, _ height: CGFloat) -> some View {
-        FileCard(host: chat.list.host, path: path, key: row.id, stays: sent.contains(path), height: height, open: $open)
+    private func card(_ item: PreviewItem, _ height: CGFloat) -> some View {
+        FileCard(chat: chat, item: item, key: row.id, stays: sent.map(PreviewItem.file).contains(item), height: height, open: $open)
     }
 }
 
 private struct FileCard: View {
-    let host: AgentsHost
-    let path: String
+    let chat: AgentChat
+    let item: PreviewItem
     let key: String
     let stays: Bool
     let height: CGFloat
@@ -45,21 +62,19 @@ private struct FileCard: View {
     @State private var file: PreviewFile?
     @State private var near = false
 
-    private var name: String { (path as NSString).lastPathComponent }
-    private var isImage: Bool { AgentRules.isImage(path) }
 
     var body: some View {
         if file != .missing || stays {
             Button(action: tap) { content }
                 .buttonStyle(.plain)
-                .accessibilityLabel(name)
+                .accessibilityLabel(item.name)
                 .whenNear(within: 600) { if $0 { near = true } }
-                .task(id: near) { if near, file == nil { file = await PreviewFiles.shared.load(host, path, key) } }
+                .task(id: near) { if near, file == nil { file = await PreviewFiles.shared.load(chat, item, key) } }
         }
     }
 
     @ViewBuilder private var content: some View {
-        if isImage, case .ready(_, let picture?) = file {
+        if item.isImage, case .ready(_, let picture?) = file {
             Image(uiImage: picture).resizable().scaledToFit().frame(maxHeight: height)
                 .clipShape(RoundedRectangle(cornerRadius: 14))
         } else {
@@ -68,10 +83,10 @@ private struct FileCard: View {
                 case nil: ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .ready(_, let picture?):
                     Color.clear.overlay(alignment: .top) { Image(uiImage: picture).resizable().scaledToFill() }.clipped()
-                default: Image(systemName: isImage ? "photo" : "doc.text").font(.title).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                default: Image(systemName: item.isImage ? "photo" : "doc.text").font(.title).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(name).font(.footnote).lineLimit(1).truncationMode(.middle)
+                    Text(item.name).font(.footnote).lineLimit(1).truncationMode(.middle)
                     if file == .later { Text(words("Tap to load")).font(.caption).foregroundStyle(.secondary) }
                 }
                 .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(Color.agentRaised)
@@ -87,7 +102,7 @@ private struct FileCard: View {
         guard file == .later else { return }
         file = nil
         Task {
-            file = await PreviewFiles.shared.load(host, path, key, any: true)
+            file = await PreviewFiles.shared.load(chat, item, key, any: true)
             if case .ready(let url, _) = file { open = url }
         }
     }
@@ -112,13 +127,13 @@ final class PreviewFiles {
     private init() { try? FileManager.default.removeItem(at: folder) }
 
     /// The key names the message: a later one that names the same file shows it as it is then.
-    func load(_ host: AgentsHost, _ path: String, _ key: String, any: Bool = false) async -> PreviewFile {
-        let key = "\(host.computer.id) \(key) \(path)"
+    func load(_ chat: AgentChat, _ item: PreviewItem, _ key: String, any: Bool = false) async -> PreviewFile {
+        let key = "\(chat.list.host.computer.id) \(chat.id) \(chat.subagent?.id ?? "") \(key) \(item)"
         if let known = kept.first(where: { $0.key == key }) { return known.file }
         do {
-            guard let data = try await host.file(path, limit: any ? .max : Self.limit) else { return .later }
+            guard let data = try await chat.file(item, limit: any ? .max : Self.limit) else { return .later }
             let place = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
-            let url = place.appendingPathComponent((path as NSString).lastPathComponent)
+            let url = place.appendingPathComponent(item.isImage ? Self.imageName(item, data) : item.name)
             try await Task.detached {
                 try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
                 try data.write(to: url)
@@ -130,6 +145,13 @@ final class PreviewFiles {
         } catch let problem as HostProblem where problem.status == 404 || problem.status == 403 {
             return .missing
         } catch { return .later }
+    }
+
+    /// The full view goes by the ending of the name, which a picture from a tool does not have.
+    private static func imageName(_ item: PreviewItem, _ data: Data) -> String {
+        guard case .picture = item, let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source).flatMap({ UTType($0 as String) }), let ending = type.preferredFilenameExtension else { return item.name }
+        return "\(item.name).\(ending)"
     }
 
     private nonisolated static func picture(_ url: URL) async -> UIImage? {

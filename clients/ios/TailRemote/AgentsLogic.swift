@@ -16,7 +16,8 @@ struct AgentSession: Decodable, Identifiable, Equatable {
     var context: Int?
     var window: Int?
 
-    var running: Bool { status != "closed" }
+    /// An agent that asks something before it opens the conversation has a terminal, but no status yet.
+    var running: Bool { terminal || status != "closed" }
     /// Runs in a window of its own on the computer.
     var elsewhere: Bool { running && !terminal }
     var folder: String { cwd.replacingOccurrences(of: #"^(/var)?/(home|Users)/[^/]+"#, with: "~", options: .regularExpression) }
@@ -51,11 +52,17 @@ struct Subagent: Decodable, Identifiable, Equatable {
     let finished: Bool?
 }
 
+/// A picture that a tool gave the agent: the place of its record and its number there.
+struct AgentPicture: Decodable, Hashable { let at: Int, n: Int }
+
 struct AgentMessage: Decodable, Equatable {
     /// user, assistant, done, retry, and output, which only `tidy` makes.
     var role: String
     var text: String?
     var tools: [String]?
+    /// Documents that its tools opened or wrote.
+    var documents: [String]?
+    var pictures: [AgentPicture]?
     /// Its place in the conversation's file.
     var at: Int?
     var time: String?
@@ -73,6 +80,8 @@ struct MessagePage: Decodable {
     let size: Int?, status: String?, messages: [AgentMessage]?
     let model: String?, effort: String?, context: Int?, window: Int?
     let queue: [String]?, chain: String?, before: Int?, rested: Double?
+    /// The newest steps worked with an Android emulator.
+    let emulator: Bool?
 }
 
 struct AgentChoice: Decodable, Equatable { let key: String, label: String }
@@ -271,6 +280,8 @@ enum AgentRules {
                (last.message.text ?? "").isEmpty, (message.text ?? "").isEmpty {
                 rows[rows.count - 1].tools += tools
                 rows[rows.count - 1].at += at
+                rows[rows.count - 1].message.documents = (last.message.documents ?? []) + (message.documents ?? [])
+                rows[rows.count - 1].message.pictures = (last.message.pictures ?? []) + (message.pictures ?? [])
                 continue
             }
             // One record can give several messages.
