@@ -48,7 +48,7 @@ extension Color {
     static let line = themed(0xE4E4E7, 0x27272A)
     static let ink = themed(0x18181B, 0xF4F4F5)
 
-    private static func themed(_ light: Int, _ dark: Int) -> Color {
+    static func themed(_ light: Int, _ dark: Int) -> Color {
         Color(uiColor: UIColor { traits in
             let hex = traits.userInterfaceStyle == .light ? light : dark
             return UIColor(red: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255,
@@ -63,6 +63,9 @@ extension Color {
 struct ContentView: View {
     /// One of the host's pages, over the tabs.
     @State private var page: URL?
+    /// The computer whose agents are on screen, over everything else.
+    @State private var agents: Computer?
+    @AppStorage("agentScale") private var agentScale = 1.0
     /// The computers that stay connected. At most one of them is on screen.
     @State private var sessions: [Session] = []
     @State private var front: URL?
@@ -82,7 +85,11 @@ struct ContentView: View {
     private var inSession: Bool { front != nil }
 
     private func open(_ address: URL) {
-        if address.path.hasPrefix("/agents") || address.path.hasPrefix("/settings") {
+        if address.path.hasPrefix("/agents") {
+            showAgents(address)
+            return
+        }
+        if address.path.hasPrefix("/settings") {
             page = address
             return
         }
@@ -92,6 +99,10 @@ struct ContentView: View {
             sessions.append(Session(address: address))
             front = address
         }
+    }
+
+    private func showAgents(_ address: URL) {
+        agents = SavedComputers.load().first { Address.sameOrigin($0.address, address) } ?? Computer(address: address)
     }
 
     private func close(_ address: URL) {
@@ -112,13 +123,14 @@ struct ContentView: View {
                     asks.start()
                 }
             }
-            .onChange(of: front == nil && page == nil && tab == 0) {
+            .onChange(of: front == nil && page == nil && agents == nil && tab == 0) {
                 ai.onDevices = $0
                 asks.onDevices = $0
                 // A computer may have been added, renamed or deleted.
                 asks.start()
             }
             .onChange(of: page) { if let address = $0 { ai.opened(address) } }
+            .onChange(of: agents) { if let address = $0?.address { ai.opened(address) } }
             .onChange(of: front) {
                 if let address = $0 {
                     ai.opened(address)
@@ -128,9 +140,9 @@ struct ContentView: View {
                 UIApplication.shared.isIdleTimerDisabled = $0 != nil
             }
             .onChange(of: asks.tapped) { tapped in
-                guard let tapped else { return }
+                guard tapped != nil else { return }
                 asks.tapped = nil
-                if !inSession {
+                if !inSession && agents == nil {
                     page = nil
                     tab = 0
                 }
@@ -157,17 +169,23 @@ struct ContentView: View {
 
     private var screen: some View {
         ZStack {
-            under.accessibilityHidden(inSession)
+            under.accessibilityHidden(inSession || agents != nil)
             ForEach(sessions) { session in
                 viewer(session)
                     .opacity(session.address == front ? 1 : 0)
                     .allowsHitTesting(session.address == front)
-                    .accessibilityHidden(session.address != front)
+                    .accessibilityHidden(session.address != front || agents != nil)
+            }
+            if let agents {
+                Scaled(scale: agentScale) { AgentsScreen(list: .of(agents)) { withAnimation { self.agents = nil } } }
+                    .background(Color.agentPage.ignoresSafeArea()).id(agents.id)
+                    .accessibilityAddTraits(.isModal)
+                    .transition(.move(edge: .bottom)).zIndex(1)
             }
         }
-        .persistentSystemOverlays(inSession ? .hidden : .automatic)
+        .persistentSystemOverlays(inSession && agents == nil ? .hidden : .automatic)
         // The first swipe from an edge stays with the computer on screen.
-        .defersSystemGestures(on: isPad && inSession ? .all : [])
+        .defersSystemGestures(on: isPad && inSession && agents == nil ? .all : [])
         // On iPad a dialog is a popover, and the button that opens it is inside the page: use a centred alert.
         .confirmationDialog("Leave this computer?", isPresented: Binding(get: { leaving && !isPad }, set: { leaving = $0 }),
                             titleVisibility: .visible) { choices }
@@ -183,12 +201,13 @@ struct ContentView: View {
     }
 
     private func viewer(_ session: Session) -> some View {
-        Viewer(address: session.address, defaults: defaults(session.address), minimized: session.address != front) { message in
+        Viewer(address: session.address, defaults: defaults(session.address), minimized: session.address != front || agents != nil) { message in
             problem = message
             close(session.address)
         } said: { message in
             if message == "bar", let index = sessions.firstIndex(where: { $0.id == session.id }) { sessions[index].hasBar = true }
             if message == "disconnect", front == session.address { leaving = true }
+            if message == "agents", front == session.address { withAnimation { showAgents(session.address) } }
         }
         .ignoresSafeArea(.container)
         .overlay(alignment: .topLeading) {
@@ -336,6 +355,7 @@ struct SettingsTab: View {
                 Text("Notifies you when an agent waits for you, also while the app is in the background. Uses some battery.")
             }
             .onChange(of: agentAlerts) { _ in AskWatch.shared.start() }
+            ScaleSetting()
         }
         .listRowBackground(Color.card)
         Section("About") {

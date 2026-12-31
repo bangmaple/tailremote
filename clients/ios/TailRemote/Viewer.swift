@@ -6,7 +6,7 @@ struct Viewer: UIViewRepresentable {
     var defaults = ""
     var minimized = false
     let failed: (String) -> Void
-    /// Messages from the page's bottom bar: "bar" when it appears, "disconnect" when tapped.
+    /// Messages from the page's bottom bar: "bar" when it appears, "disconnect" and "agents" when tapped.
     let said: (String) -> Void
 
     // Plain http pages have no navigator.clipboard. https pages keep the system one.
@@ -31,12 +31,12 @@ struct Viewer: UIViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.isElementFullscreenEnabled = true
         config.userContentController.addUserScript(WKUserScript(
-            source: Self.clipboardShim + Dictation.shim + defaults, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            source: "window.tailremoteNative = { agents: true };" + Self.clipboardShim + Dictation.shim + defaults, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "clipboard")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "app")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "speech")
         let web = WKWebView(frame: .zero, configuration: config)
-        context.coordinator.dictation = Dictation { [weak web] script in web?.evaluateJavaScript(script) }
+        context.coordinator.dictation = Dictation { [weak web] in web?.evaluateJavaScript(Dictation.script($0, $1, $2)) }
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
         web.isOpaque = false

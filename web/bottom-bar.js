@@ -318,6 +318,8 @@ export function installBottomBar({
 
   /** A layer over the picture, so the session stays connected behind it. Closing only hides it, with its open conversations. */
   function openAgents() {
+    // The iPhone app has its own screen for them.
+    if (window.tailremoteNative?.agents && tellApp('agents')) return;
     // Host audio would be heard by the layer's voice mode and sent to the agent as speech.
     const video = $('screen');
     const wasMuted = video.muted;

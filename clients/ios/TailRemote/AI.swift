@@ -104,7 +104,7 @@ final class AIWatch: ObservableObject {
     }
 
     /// The app's own language choice, which `String(localized:)` does not follow.
-    static func localized(_ key: String) -> String {
+    nonisolated static func localized(_ key: String) -> String {
         let lang = UserDefaults.standard.string(forKey: "lang") ?? ""
         let bundle = Bundle.main.path(forResource: lang, ofType: "lproj").flatMap(Bundle.init(path:)) ?? .main
         return bundle.localizedString(forKey: key, value: nil, table: nil)

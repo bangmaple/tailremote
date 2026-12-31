@@ -2,7 +2,7 @@ import AVFoundation
 import Speech
 import UIKit
 
-/// Turns speech into text for the page. WebKit's own recognizer hears nothing while the page plays the computer's sound.
+/// Turns speech into text. WebKit's own recognizer hears nothing while the page plays the computer's sound.
 @MainActor
 final class Dictation {
     /// The part of the Web Speech API that web/agents/voice.js uses.
@@ -25,20 +25,20 @@ final class Dictation {
     })();
     """
 
-    /// Runs JavaScript in the page.
-    private let page: (String) -> Void
+    /// Gets the number given to `start`, all text heard since then, and what went wrong or "".
+    private let hears: (Int, String, String) -> Void
     private let engine = AVAudioEngine()
     private var recognizer: SFSpeechRecognizer?
     private var task: SFSpeechRecognitionTask?
-    /// The page's number for what it listens to now. 0 is off.
+    /// The caller's number for what it listens to now. 0 is off.
     private var id = 0
     private var kept = ""
     private var part = ""
     private var stretch = 0
     private var watchers: [NSObjectProtocol] = []
 
-    init(page: @escaping (String) -> Void) {
-        self.page = page
+    init(hears: @escaping (Int, String, String) -> Void) {
+        self.hears = hears
         let center = NotificationCenter.default
         func on(_ name: Notification.Name, _ object: Any? = nil, _ run: @escaping @MainActor (Dictation, Notification) -> Void) {
             watchers.append(center.addObserver(forName: name, object: object, queue: .main) { [weak self] note in
@@ -147,8 +147,11 @@ final class Dictation {
         stop()
     }
 
-    private func tell(_ text: String, _ error: String) {
-        guard let data = try? JSONEncoder().encode([text, error]), let list = String(data: data, encoding: .utf8) else { return }
-        page("window.tailremoteHeard?.(\(id), ...\(list)); null")
+    private func tell(_ text: String, _ error: String) { hears(id, text, error) }
+
+    /// The call that hands this to the page.
+    static func script(_ id: Int, _ text: String, _ error: String) -> String {
+        guard let data = try? JSONEncoder().encode([text, error]), let list = String(data: data, encoding: .utf8) else { return "null" }
+        return "window.tailremoteHeard?.(\(id), ...\(list)); null"
     }
 }
